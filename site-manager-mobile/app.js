@@ -67,8 +67,13 @@
     $('editToggle').textContent = on ? '완료' : '편집';
   };
 
+  // 대화상자의 '취소'는 제출 버튼이 아니다. 그래야 키보드 Enter(완료)가 '저장'으로 처리된다.
+  document.querySelectorAll('.dlg-cancel').forEach((b) => {
+    b.onclick = () => b.closest('dialog').close('cancel');
+  });
+
   // ---------- 메인 URL ----------
-  $('baseBtn').onclick = () => { $('baseInput').value = state.baseUrl; $('baseDialog').showModal(); };
+  $('baseBtn').onclick = () => { $('baseInput').value = state.baseUrl; $('baseDialog').returnValue = ''; $('baseDialog').showModal(); };
   $('baseDialog').addEventListener('close', () => {
     if ($('baseDialog').returnValue !== 'ok') return;
     const raw = $('baseInput').value;
@@ -86,6 +91,7 @@
     $('sitePath').value = site ? site.path : '';
     $('siteName').value = site ? site.name : '';
     $('sitePathHint').textContent = '';
+    $('siteDialog').returnValue = '';
     $('siteDialog').showModal();
     if (!site) $('sitePath').focus();
   }
