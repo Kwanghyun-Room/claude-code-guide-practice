@@ -1,0 +1,5 @@
+scenario_id,lever_type,target,from_month,to_month,value
+S1,DEMAND,US,2027-04,2027-12,20
+S2,DS_REJECT,DS-004,,,
+S3,DEMAND,US,2027-04,2027-12,20
+S3,DS_REJECT,DS-004,,,

@@ -1,0 +1,4 @@
+scenario_id,name,description,ds_replan
+S1,판매계획 증가,US 권역 전 SKU 판매계획 +20% (2027-04~12),Y
+S2,DS 품질 미승인,진행 중인 PA DS 배치 DS-004 (12kg / 2027-04 승인 예정) QA 미승인,Y
+S3,증가 + 미승인 동시,S1과 S2가 함께 일어날 때,Y

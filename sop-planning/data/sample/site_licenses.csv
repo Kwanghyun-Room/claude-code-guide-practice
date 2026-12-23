@@ -1,0 +1,6 @@
+site_id,product_id,region
+CMO-A,*,US
+CMO-A,*,EU
+CMO-B,*,*
+INH,PA,*
+INH,PB,EU
