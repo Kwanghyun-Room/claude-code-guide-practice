@@ -1,1 +1,12 @@
 out/
+
+# 실데이터 차단: data/ 아래는 sample만 커밋한다
+data/*
+!data/sample/
+
+# 실데이터 형식 파일이 다른 곳에 놓여도 막는다
+*.xlsx
+*.xls
+
+.DS_Store
+__pycache__/
