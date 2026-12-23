@@ -21,6 +21,7 @@ from .model import (
     DSBatch,
     DSLine,
     Lever,
+    License,
     PlanData,
     Product,
     Scenario,
@@ -40,8 +41,9 @@ FILES = {
     "planned_ds": "planned_ds_batches.csv",
     "scenarios": "scenarios.csv",
     "levers": "levers.csv",
+    "site_licenses": "site_licenses.csv",
 }
-OPTIONAL = {"scenarios", "levers"}
+OPTIONAL = {"scenarios", "levers", "site_licenses"}
 
 
 class InputError(ValueError):
@@ -217,6 +219,22 @@ def load(folder: str | Path) -> PlanData:
         )
 
     levers = _parse(_rows(folder, "levers"), FILES["levers"], lever)
+
+    licenses = None
+    if (folder / FILES["site_licenses"]).exists():
+        regions = {s.region for s in skus.values()}
+
+        def lic(r: Dict[str, str]) -> License:
+            x = License(r["site_id"], r.get("product_id") or "*", r.get("region") or "*")
+            if x.site_id not in sites:
+                raise ValueError(f"dp_sites.csv에 없는 site_id {x.site_id}")
+            if x.product_id != "*" and x.product_id not in products:
+                raise ValueError(f"products.csv에 없는 product_id {x.product_id}")
+            if x.region != "*" and x.region not in regions:
+                raise ValueError(f"skus.csv에 없는 region {x.region}")
+            return x
+
+        licenses = _parse(_rows(folder, "site_licenses"), FILES["site_licenses"], lic)
     try:
         assumption_list, options = asm.load(folder)
     except asm.AssumptionError as e:
@@ -237,4 +255,5 @@ def load(folder: str | Path) -> PlanData:
         levers=levers,
         options=options,
         assumptions=assumption_list,
+        licenses=licenses,
     )

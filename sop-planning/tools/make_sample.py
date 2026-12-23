@@ -36,6 +36,22 @@ SITES = [
     ("INH", "INH", 3, 3, 1, 0, 1),
 ]
 SKU_PRODUCT = {s[0]: s[1] for s in SKUS}
+SKU_REGION = {s[0]: s[2] for s in SKUS}
+LICENSES = [
+    # site_id, product_id ('*' = 전체), region ('*' = 전체)
+    ("CMO-A", "*", "US"),
+    ("CMO-A", "*", "EU"),
+    ("CMO-B", "*", "*"),
+    ("INH", "PA", "*"),
+    ("INH", "PB", "EU"),  # In-house는 PB의 US·ROW 허가 없음
+]
+
+
+def licensed(site_id: str, sku_id: str) -> bool:
+    return any(
+        s == site_id and p in ("*", SKU_PRODUCT[sku_id]) and r in ("*", SKU_REGION[sku_id])
+        for s, p, r in LICENSES
+    )
 LINE = ("DS-L1", 1, 1, 2)  # line_id, slots, prod_lt, qa_lt
 DS_INIT = {"PA": 6.0, "PB": 10.0}
 
@@ -74,6 +90,8 @@ def main(folder: Path) -> None:
                     prod = m - lt
                     # 시작 시점에 이미 생산 중인 배치는 CMO에 있다고 가정
                     if prod < 1 and typ != "CMO":
+                        continue
+                    if not licensed(sid, sku_id):
                         continue
                     if used.get((sid, prod), 0) < slots:
                         used[(sid, prod)] = used.get((sid, prod), 0) + 1
@@ -125,6 +143,7 @@ def main(folder: Path) -> None:
     write(folder, "dp_sites.csv",
           ["site_id", "type", "slots", "priority", "dp_lt", "ds_transfer_lt", "lock_months"],
           [list(s) for s in SITES])
+    write(folder, "site_licenses.csv", ["site_id", "product_id", "region"], [list(x) for x in LICENSES])
     write(folder, "ds_lines.csv", ["line_id", "slots", "prod_lt", "qa_lt"], [list(LINE)])
     write(folder, "demand.csv", ["sku_id", "month", "qty"],
           [[k, label(m), q] for k, row in demand.items() for m, q in row.items()])

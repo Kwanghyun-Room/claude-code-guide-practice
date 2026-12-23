@@ -47,6 +47,15 @@ def l1_check(data: PlanData, base: Result) -> List[Finding]:
         site = data.sites[b.site_id]
         if b.supply_month - b.prod_month != site.dp_lt:
             out.append(Finding("warn", "dp_lt", f"{b.batch_id}: 생산 {cal.label(b.prod_month)} → 공급 {cal.label(b.supply_month)}, {site.site_id} LT {site.dp_lt}개월과 다름"))
+    unlicensed: Dict[Tuple[str, str], List[str]] = {}
+    for b in data.dp_batches:
+        if not data.licensed(b.site_id, b.sku_id):
+            unlicensed.setdefault((b.site_id, b.sku_id), []).append(b.batch_id)
+    for (sid, sku_id), ids in sorted(unlicensed.items()):
+        out.append(Finding("warn", "license", f"{sid}에 {sku_id} 허가가 없는데 Base 계획에 {len(ids)}배치 있음 ({', '.join(ids[:3])}{' …' if len(ids) > 3 else ''}). site_licenses.csv 확인"))
+    for sku_id in data.skus:
+        if not any(data.licensed(sid, sku_id) for sid in data.sites):
+            out.append(Finding("warn", "license_none", f"{sku_id}를 생산할 허가 Site가 없음 → 판매계획이 늘어도 추가 배정 불가"))
     used: Dict[Tuple[str, int], int] = {}
     for b in data.dp_batches:
         used[(b.site_id, b.prod_month)] = used.get((b.site_id, b.prod_month), 0) + 1

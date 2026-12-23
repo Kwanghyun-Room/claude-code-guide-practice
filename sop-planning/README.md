@@ -38,6 +38,7 @@ python3 -m unittest discover -s tests                                # 테스트
 | `initial_stock.csv` | item_type(SKU/DS), item_id, qty | SKU는 unit, DS는 kg (승인 재고) |
 | `planned_dp_batches.csv` | batch_id, sku_id, site_id, prod_month, supply_month, units, ds_kg | **현업 확정 DP 계획.** supply_month, units, ds_kg는 비워 두면 기준정보로 채운다 |
 | `planned_ds_batches.csv` | batch_id, product_id, line_id, start_month, approve_month, kg | **현업 확정 DS 계획.** approve_month와 kg는 비워 둘 수 있다 |
+| `site_licenses.csv` | site_id, product_id, region | 선택. Site가 생산 허가를 가진 제품 × 권역. `*`는 전체. 파일이 없으면 모든 Site가 모든 권역 허가를 가진 것으로 본다(A12) |
 | `scenarios.csv` | scenario_id, name, description, ds_replan(Y/N) | 선택 |
 | `levers.csv` | scenario_id, lever_type, target, from_month, to_month, value | DEMAND의 target은 `*`, 권역, 제품, SKU 중 하나. DS_REJECT의 target은 DS batch_id |
 | `assumptions.csv` | id, name, value, status, key, applies, note | 선택. 가정 목록과 계산 옵션(아래). 없으면 내부 기본값을 쓰고 모두 '제안' 상태로 본다 |
@@ -68,8 +69,9 @@ PoC팀이 기본값을 정해 계산을 진행하고, 현업은 확인만 한다
 - **DS 수불:** 기초 + QA 승인 − DP 투입 = 기말. DP 투입월 = 생산월 − ds_transfer_lt.
 - **안전재고:** 기준월 다음 3개월(A07) 평균 판매계획(DS는 평균 투입량) × 안전재고 개월.
 - **DP 추가 배정 목표:** 늘어난 판매계획 기준의 안전재고. Base가 이미 그 달에 안전재고 아래였다면 Base 수준까지만 채운다. 그래서 Base의 문제가 시나리오 효과에 섞이지 않는다.
+- **허가:** 판매계획이 늘어 DP를 추가할 때 `site_licenses.csv`에 허가가 있는 Site에만 넣는다(A12). 허가 Site에 빈 슬롯이 없으면 그 SKU는 미충족으로 남고, 이벤트에 허가 Site 목록이 나온다. Base 계획에 허가 없는 Site 배치가 있거나 허가 Site가 하나도 없는 SKU가 있으면 L1이 경고한다.
 - **Lock:** 계획 시작부터 `lock_months` 개월 동안은 DP를 추가 배정하지 않는다. DS 부족 때문에 어쩔 수 없이 Lock 구간 배치를 취소하면 "Lock 구간"으로 표시한다(용역비 확인용).
-- **알게 되는 시점:** QA 미승인은 기본으로 승인 예정월에 알게 된다고 가정한다(A10). 그보다 앞선 DS 추가 착수나, 그 전에 이미 투입한 DP 배치의 취소는 하지 않는다.
+- **알게 되는 시점:** QA 미승인은 기본으로 승인 예정월에 알게 된다고 가정한다(A10). 그보다 앞선 DS 추가 착수나, 그 전에 이미 DS를 투입한 DP 배치의 취소는 하지 않는다. 시나리오가 추가한 배치도 같다.
 - **DP 취소 순서:** 시나리오 추가분 → Lock 밖(A16) → 뒤 등급(A09) → 부족한 달에 가까운 배치.
 - 시나리오는 Base보다 **더** 나빠진 DS 부족만 해결한다. Base 자체의 DS 음수는 L1 오류로 먼저 고쳐야 한다.
 
@@ -79,9 +81,11 @@ PoC팀이 기본값을 정해 계산을 진행하고, 현업은 확인만 한다
 
 | | Base | S1 판매계획 증가 | S2 DS 품질 미승인 | S3 동시 |
 |---|---|---|---|---|
-| 충족률 | 100% | 100% | 95.5% | 93.6% |
-| DP 추가 / 취소 | 0 / 0 | 8 / 0 | 0 / 6 | 6 / 8 |
-| DS 추가 착수 | 0 | 1 | 0 | 2 |
+| 충족률 | 100% | 98.2% | 95.5% | 91.7% |
+| DP 추가 / 취소 | 0 / 0 | 4 / 0 | 0 / 6 | 3 / 8 |
+| DS 추가 착수 | 0 | 0 | 0 | 1 |
+
+샘플의 `site_licenses.csv`에서 INH는 PB의 US·ROW 허가가 없다. 그래서 S1에서 PA-US 증가분은 INH에 추가해 흡수하지만, PB-US는 허가 Site(CMO-A, CMO-B) 슬롯이 이미 차 있어 13,000 unit이 미충족으로 남는다. 허가 파일을 빼면 S1은 8배치를 추가해 전량 충족한다.
 
 S2에서는 4월에 미승인을 알아도, DS 리드타임이 3개월이라 5~6월 부족을 DS 추가 착수로 막지 못한다.
 

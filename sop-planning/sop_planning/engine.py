@@ -4,7 +4,7 @@ Base = 현업이 확정한 DP·DS 계획을 그대로 수불만 계산한다.
 시나리오 = Base 계획을 고정한 채, 이벤트가 영향을 주는 부분만 바꾼다.
 
   1. 판매계획 조정(DEMAND)과 DS QA 미승인(DS_REJECT) 반영
-  2. 판매계획이 늘어난 SKU만 DP 배치를 추가 배정 (Lock 구간 밖, 빈 슬롯, priority 순)
+  2. 판매계획이 늘어난 SKU만 DP 배치를 추가 배정 (허가 Site, Lock 구간 밖, 빈 슬롯, priority 순)
   3. DS가 Base보다 더 모자라면
        - ds_replan이면 DS 라인 빈 슬롯에 DS 배치를 추가 착수
        - 그래도 모자라면 그 DS를 쓰는 DP 배치를 취소 (추가분 → 등급 B → 늦은 배치 순)
@@ -221,10 +221,12 @@ def _add_dp_for_demand(
     sites = sorted(data.sites.values(), key=lambda s: (s.priority, s.site_id))
     seq = 0
     order = sorted(changed, key=lambda k: (data.options.grade_rank(data.skus[k].grade), k))
+    blocked: Dict[str, List[int]] = {}  # SKU → 추가 생산을 못 한 달
     for m in cal.range:
         for sku_id in order:
             sku = data.skus[sku_id]
             p = data.products[sku.product_id]
+            ok_sites = [s for s in sites if data.licensed(s.site_id, sku_id)]  # A12
             while True:
                 row = sku_ledger(data, demand, dp, only=[sku_id])[m - 1]
                 b_row = base.sku_row(sku_id, m)
@@ -237,7 +239,7 @@ def _add_dp_for_demand(
                     break
                 placed = None
                 for supply in range(m, 0, -1):  # 늦을수록 재고 부담이 적다
-                    for s in sites:
+                    for s in ok_sites:
                         prod = supply - s.dp_lt
                         if prod < 1 or prod <= s.lock_months:
                             continue
@@ -248,13 +250,7 @@ def _add_dp_for_demand(
                     if placed:
                         break
                 if not placed:
-                    events.append(
-                        Event(
-                            m,
-                            "no_capacity",
-                            f"{cal.label(m)} {sku_id} 추가 생산할 DP 슬롯 없음",
-                        )
-                    )
+                    blocked.setdefault(sku_id, []).append(m)
                     break
                 s, prod, supply = placed
                 seq += 1
@@ -280,6 +276,22 @@ def _add_dp_for_demand(
                         f"({cal.label(supply)} 공급)",
                     )
                 )
+    for sku_id, months in blocked.items():  # SKU마다 한 줄
+        ok = [x.site_id for x in sites if data.licensed(x.site_id, sku_id)]
+        if not ok:
+            why = "허가된 DP Site 없음"
+        elif data.licenses is not None:
+            why = f"허가 Site({', '.join(ok)})에 Lock 밖 빈 슬롯 없음"
+        else:
+            why = "Lock 밖 빈 슬롯 없음"
+        span = cal.label(months[0]) + (f"~{cal.label(months[-1])}" if len(months) > 1 else "")
+        events.append(
+            Event(
+                months[0],
+                "no_capacity",
+                f"{sku_id} 추가 생산 불가 {len(months)}개월 ({span}) — {why}",
+            )
+        )
 
 
 def _resolve_ds_shortage(
@@ -346,8 +358,7 @@ def _resolve_ds_shortage(
                 for b in dp
                 if b.status != "cancelled"
                 and data.skus[b.sku_id].product_id == pid
-                and b.ds_month <= m
-                and (b.ds_month >= k or (b.status == "added" and b.ds_month >= 1))
+                and k <= b.ds_month <= m  # 알기 전에 투입한 DS는 이미 쓰였다 (추가분도 같음)
             ]
             if not cands:
                 events.append(

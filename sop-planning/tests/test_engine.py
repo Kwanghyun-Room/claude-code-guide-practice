@@ -16,6 +16,16 @@ from sop_planning.model import Calendar, Lever
 SAMPLE = Path(__file__).resolve().parent.parent / "data" / "sample"
 
 
+def sample_copy(test: unittest.TestCase, drop: tuple = ()) -> Path:
+    """샘플 CSV를 임시 폴더로 복사한다. drop에 적은 파일은 빼고."""
+    tmp = Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, tmp)
+    for f in SAMPLE.glob("*.csv"):
+        if f.name not in drop:
+            shutil.copy(f, tmp / f.name)
+    return tmp
+
+
 class CalendarTest(unittest.TestCase):
     def test_round_trip_including_months_before_start(self) -> None:
         cal = Calendar("2027-01", 12)
@@ -147,6 +157,16 @@ class DSRejectTest(unittest.TestCase):
         for d in pa_added:
             self.assertGreaterEqual(d.start_month, known)
 
+    def test_batches_dosed_before_rejection_is_known_are_never_cancelled(self) -> None:
+        known = self.data.cal.idx("2027-04")  # DS-004 승인 예정월
+        for folder in (SAMPLE, sample_copy(self, drop=("site_licenses.csv",))):
+            data = loader.load(folder)
+            r = engine.run_named(data, "S3")
+            cancelled = [b for b in r.dp_batches if b.status == "cancelled"]
+            self.assertTrue(cancelled)
+            for b in cancelled:  # 시나리오 추가분도 예외 없음
+                self.assertGreaterEqual(b.ds_month, known, b)
+
     def test_unknown_batch_is_an_error(self) -> None:
         with self.assertRaises(ValueError):
             self.run_reject("NOPE", replan=False)
@@ -179,17 +199,70 @@ class DemandTest(unittest.TestCase):
             if m >= 1:
                 self.assertLessEqual(n, self.data.sites[sid].slots, (sid, m))
 
-    def test_increase_is_absorbed_in_sample(self) -> None:
-        self.assertGreater(self.r.kpi["dp_added"], 0)
-        self.assertEqual(self.r.kpi["unmet_units"], 0)
-        self.assertEqual(self.r.kpi["ds_negative_months"], 0)
+    def test_increase_is_absorbed_when_every_site_is_licensed(self) -> None:
+        data = loader.load(sample_copy(self, drop=("site_licenses.csv",)))
+        r = engine.run_named(data, "S1")
+        self.assertGreater(r.kpi["dp_added"], 0)
+        self.assertEqual(r.kpi["unmet_units"], 0)
+        self.assertEqual(r.kpi["ds_negative_months"], 0)
 
     def test_without_ds_replan_some_added_batches_are_cancelled(self) -> None:
-        lv = [x for x in self.data.levers if x.scenario_id == "S1"]
-        r = engine.run_scenario(self.data, lv, ds_replan=False, base=self.base)
+        data = loader.load(sample_copy(self, drop=("site_licenses.csv",)))
+        lv = [x for x in data.levers if x.scenario_id == "S1"]
+        r = engine.run_scenario(data, lv, ds_replan=False)
         cancelled = [b for b in r.dp_batches if b.status == "cancelled"]
         self.assertTrue(cancelled)
         self.assertTrue(all(b.batch_id.startswith("ADD-DP-") for b in cancelled))
+
+
+class LicenseTest(unittest.TestCase):
+    """A12: site_licenses.csv에 없는 Site × 제품 × 권역에는 추가 배정하지 않는다."""
+
+    def write_licenses(self, folder: Path, body: str) -> None:
+        (folder / "site_licenses.csv").write_text("site_id,product_id,region\n" + body, encoding="utf-8")
+
+    def test_missing_file_means_every_site_is_licensed(self) -> None:
+        data = loader.load(sample_copy(self, drop=("site_licenses.csv",)))
+        self.assertIsNone(data.licenses)
+        self.assertTrue(all(data.licensed(s, k) for s in data.sites for k in data.skus))
+
+    def test_wildcards(self) -> None:
+        data = loader.load(SAMPLE)
+        self.assertTrue(data.licensed("CMO-B", "PB-US"))  # CMO-B,*,*
+        self.assertTrue(data.licensed("INH", "PA-US"))  # INH,PA,*
+        self.assertTrue(data.licensed("INH", "PB-EU"))
+        self.assertFalse(data.licensed("INH", "PB-US"))
+        self.assertFalse(data.licensed("CMO-A", "PA-ROW"))  # CMO-A는 US·EU만
+
+    def test_added_batches_only_go_to_licensed_sites(self) -> None:
+        data = loader.load(SAMPLE)
+        r = engine.run_named(data, "S1")
+        added = [b for b in r.dp_batches if b.status == "added"]
+        self.assertTrue(added)
+        for b in added:
+            self.assertTrue(data.licensed(b.site_id, b.sku_id), b)
+        self.assertFalse([b for b in added if b.sku_id == "PB-US"])
+        msg = next(e.message for e in r.events if e.kind == "no_capacity" and "PB-US" in e.message)
+        self.assertIn("허가 Site(CMO-A, CMO-B)", msg)
+        self.assertGreater(r.kpi["unmet_units"], 0)
+
+    def test_no_licensed_site_is_reported(self) -> None:
+        tmp = sample_copy(self)
+        self.write_licenses(tmp, "CMO-A,*,EU\nCMO-B,*,EU\nCMO-B,PA,ROW\nINH,PA,*\n")
+        data = loader.load(tmp)
+        r = engine.run_named(data, "S1")
+        self.assertFalse([b for b in r.dp_batches if b.status == "added" and b.sku_id == "PB-US"])
+        self.assertTrue(any("PB-US" in e.message and "허가된 DP Site 없음" in e.message for e in r.events))
+        codes = [(f.code, f.message) for f in checks.l1_check(data, engine.run_base(data))]
+        self.assertTrue(any(c == "license_none" and "PB-US" in m for c, m in codes))
+        # Base 계획의 CMO-A·CMO-B PB-US 배치는 허가 없음으로 경고
+        self.assertTrue(any(c == "license" and m.startswith("CMO-B에 PB-US") for c, m in codes))
+
+    def test_bad_reference_is_an_input_error(self) -> None:
+        tmp = sample_copy(self)
+        self.write_licenses(tmp, "CMO-Z,*,US\n")
+        with self.assertRaises(loader.InputError):
+            loader.load(tmp)
 
 
 class OutputTest(unittest.TestCase):

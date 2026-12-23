@@ -111,7 +111,7 @@ DEFAULTS: List[Assumption] = [
     Assumption("A09", "부족 시 지키는 등급 순서", "A>B", key="grade_order", note="뒤 등급부터 줄임"),
     Assumption("A10", "QA 미승인을 미리 아는 개월 수", "0", key="qa_known_months_before", applies="DS_REJECT", note="0 = 승인 예정월에 앎"),
     Assumption("A11", "DS 회복 착수", "라인 빈 슬롯에만, 다른 제품 일정은 밀지 않음", applies="DS_REJECT"),
-    Assumption("A12", "허가", "모든 Site가 모든 권역 허가 보유", applies="DEMAND"),
+    Assumption("A12", "허가", "site_licenses.csv (없으면 모든 Site가 모든 권역 허가)", applies="DEMAND"),
     Assumption("A13", "못 맞춘 판매계획", "backlog", key="unmet_policy", note="backlog = 다음 달 이월, lost = 판매 손실"),
     Assumption("A14", "L2 기말 재고 허용 오차", "0.5", key="l2_tol_end", applies="L2"),
     Assumption("A15", "L2 재고 개월 허용 오차", "0.05", key="l2_tol_cover", applies="L2"),

@@ -74,6 +74,15 @@ class DSLine:
         return self.prod_lt + self.qa_lt
 
 
+@dataclass(frozen=True)
+class License:
+    """이 Site가 이 제품을 이 권역용으로 생산할 수 있다. '*' = 전체."""
+
+    site_id: str
+    product_id: str
+    region: str
+
+
 @dataclass
 class DPBatch:
     batch_id: str
@@ -135,6 +144,18 @@ class PlanData:
     levers: List[Lever] = field(default_factory=list)
     options: Options = field(default_factory=Options)
     assumptions: List[Assumption] = field(default_factory=list)
+    licenses: Optional[List[License]] = None  # None = site_licenses.csv 없음 → 모두 허가
 
     def demand_at(self, sku_id: str, m: int) -> int:
         return self.demand.get(sku_id, {}).get(m, 0)
+
+    def licensed(self, site_id: str, sku_id: str) -> bool:
+        if self.licenses is None:
+            return True
+        s = self.skus[sku_id]
+        return any(
+            x.site_id == site_id
+            and x.product_id in ("*", s.product_id)
+            and x.region in ("*", s.region)
+            for x in self.licenses
+        )

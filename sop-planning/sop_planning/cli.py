@@ -57,8 +57,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     for r in results:
         print(f"\n[{r.scenario_id} {r.name}]")
         for e in r.events:
-            if e.kind != "no_capacity" or a.verbose:
-                print("  " + e.message)
+            print("  " + e.message)
     if a.out:
         out = Path(a.out)
         report.write_csv(data, base, out / "BASE")
@@ -131,7 +130,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     r.add_argument("--data", required=True)
     r.add_argument("--scenario", nargs="*", help="시나리오 ID (생략하면 전부)")
     r.add_argument("--out", help="결과 CSV를 쓸 폴더")
-    r.add_argument("-v", "--verbose", action="store_true", help="슬롯 부족 이벤트까지 출력")
     r.set_defaults(fn=cmd_run)
 
     h = sub.add_parser("report", help="시나리오 비교 HTML 보고서")
