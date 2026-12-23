@@ -54,6 +54,8 @@ def load_ledger(path):
     it = ws.iter_rows(values_only=True)
     head = [str(h).strip() if h else "" for h in next(it)]
     ix = {h: i for i, h in enumerate(head)}
+    # 앱 내보내기는 `금액(원)`·`이체지출`, 웹 엑셀(`편한가계부 - Excel`)은 `KRW`·`이체출금`
+    amt_col = "금액(원)" if "금액(원)" in ix else "KRW"
     out = []
     for n, r in enumerate(it, start=2):
         if not r or not isinstance(r[ix["날짜"]], datetime):
@@ -61,7 +63,7 @@ def load_ledger(path):
         out.append({
             "행": n, "dt": r[ix["날짜"]], "자산": r[ix["자산"]] or "", "분류": r[ix["분류"]] or "",
             "소분류": r[ix["소분류"]] or "", "내용": r[ix["내용"]] or "",
-            "금액": float(r[ix["금액(원)"]] or 0), "유형": r[ix["수입/지출"]] or "",
+            "금액": float(r[ix[amt_col]] or 0), "유형": r[ix["수입/지출"]] or "",
         })
     return out
 
@@ -117,7 +119,12 @@ def reconcile(ledger_path, out_path, bank_paths):
         flows = [f for f in ledger_flows(led, name, name in cards) if lo <= f[2]["dt"] <= hi]
         used, matched = set(), 0
         miss = []
+        zero = 0
         for b in bank:
+            # 금액 0원 줄(0원 이자·결산 표시)은 가계부 대상이 아니다
+            if not b["출금"] and not b["입금"]:
+                zero += 1
+                continue
             d, amt = ("out", b["출금"]) if b["출금"] else ("in", b["입금"])
             # 카드 이용내역의 부분취소는 취소일 없이 이용일에 놓인다. 가계부에는 실제 취소일에 적으므로 이용일 뒤 90일까지 찾는다
             late = timedelta(days=90) if b["구분"].startswith("부분취소") else WINDOW
@@ -177,7 +184,7 @@ def reconcile(ledger_path, out_path, bank_paths):
                            ("-" if d == "out" else "+") + f"{amt:,}", act])
         summary.append(f"{asset}: 기간 {lo:%m-%d}~{hi:%m-%d}, 은행 {len(bank)}건 / 가계부 {len(flows)}건, 일치 {matched}건, "
                        f"누락 {len(miss)}, 불일치 {len(pairs)}, 가계부에만 {len(extra)}"
-                       + (f", 스윙 제외 {len(swing)}" if swing else "") + (f", 승인취소 상쇄 {cancel}쌍" if cancel else "")
+                       + (f", 스윙 제외 {len(swing)}" if swing else "") + (f", 0원 줄 제외 {zero}" if zero else "") + (f", 승인취소 상쇄 {cancel}쌍" if cancel else "")
                        + (f", 카드할인 {len(disc)}건 {sum(f[1] for f in disc):,}원(명세서에서 확인)" if disc else ""))
     # 대조 범위 밖 자산
     other = defaultdict(lambda: [0, 0])
