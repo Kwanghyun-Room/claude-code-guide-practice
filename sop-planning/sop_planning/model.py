@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from .assumptions import Assumption, Options
+
 
 class Calendar:
     """'YYYY-MM' ↔ 정수 인덱스 변환. start 월이 1."""
@@ -131,6 +133,8 @@ class PlanData:
     ds_batches: List[DSBatch]
     scenarios: Dict[str, Scenario] = field(default_factory=dict)
     levers: List[Lever] = field(default_factory=list)
+    options: Options = field(default_factory=Options)
+    assumptions: List[Assumption] = field(default_factory=list)
 
     def demand_at(self, sku_id: str, m: int) -> int:
         return self.demand.get(sku_id, {}).get(m, 0)

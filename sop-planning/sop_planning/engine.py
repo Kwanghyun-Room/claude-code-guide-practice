@@ -85,7 +85,7 @@ class Result:
 # ---------------------------------------------------------------- 수불
 
 
-def _avg_ahead(values: Dict[int, float], m: int, last: int, n: int = 3) -> float:
+def _avg_ahead(values: Dict[int, float], m: int, last: int, n: int) -> float:
     ahead = [values.get(k, 0.0) for k in range(m + 1, min(m + n, last) + 1)]
     if not ahead:
         ahead = [values.get(m, 0.0)]
@@ -117,20 +117,21 @@ def sku_ledger(
         dem = {m: float(demand.get(sku_id, {}).get(m, 0)) for m in data.cal.range}
         stock = data.sku_stock.get(sku_id, 0.0)
         backlog = 0.0
+        carry = data.options.unmet_policy == "backlog"
         for m in data.cal.range:
             rec = receipt.get(sku_id, {}).get(m, 0.0)
             avail = stock + rec
-            req = dem[m] + backlog
+            req = dem[m] + (backlog if carry else 0.0)
             rtf = min(req, avail)
             end = avail - rtf
             unmet = req - rtf
-            avg = _avg_ahead(dem, m, H)
+            avg = _avg_ahead(dem, m, H, data.options.ss_lookahead_months)
             rows.append(
                 SkuRow(
                     sku_id,
                     m,
                     int(dem[m]),
-                    int(backlog),
+                    int(backlog if carry else 0),
                     stock,
                     rec,
                     rtf,
@@ -166,7 +167,7 @@ def ds_ledger(
         for m in data.cal.range:
             a, c = appr[pid].get(m, 0.0), cons[pid].get(m, 0.0)
             end = stock + a - c
-            avg = _avg_ahead(cons[pid], m, H)
+            avg = _avg_ahead(cons[pid], m, H, data.options.ss_lookahead_months)
             rows.append(
                 DSRow(pid, m, stock, a, c, end, _cover(end, avg), p.ds_ss_months * avg)
             )
@@ -219,7 +220,7 @@ def _add_dp_for_demand(
     used = _site_used(dp)
     sites = sorted(data.sites.values(), key=lambda s: (s.priority, s.site_id))
     seq = 0
-    order = sorted(changed, key=lambda k: (data.skus[k].grade, k))
+    order = sorted(changed, key=lambda k: (data.options.grade_rank(data.skus[k].grade), k))
     for m in cal.range:
         for sku_id in order:
             sku = data.skus[sku_id]
@@ -361,8 +362,9 @@ def _resolve_ds_shortage(
             cands.sort(
                 key=lambda b: (
                     b.status != "added",  # 추가분부터
-                    b.prod_month <= data.sites[b.site_id].lock_months,  # Lock 밖부터
-                    data.skus[b.sku_id].grade != "B",  # 등급 B부터
+                    data.options.cancel_outside_lock_first
+                    and b.prod_month <= data.sites[b.site_id].lock_months,  # Lock 밖부터
+                    -data.options.grade_rank(data.skus[b.sku_id].grade),  # 뒤 등급부터
                     -b.ds_month,  # 부족한 달에 가까운 배치부터
                     -b.supply_month,
                 )
@@ -468,8 +470,9 @@ def run_scenario(
         _add_dp_for_demand(data, demand, dp, base, changed, events)
     known: Dict[str, int] = {}
     for d in ds:
-        if d.status == "rejected":  # QA 결과는 승인 예정월에 알게 된다고 가정
-            known[d.product_id] = max(known.get(d.product_id, 1), d.approve_month)
+        if d.status == "rejected":  # 승인 예정월 − qa_known_months_before에 알게 된다
+            m = d.approve_month - data.options.qa_known_months_before
+            known[d.product_id] = max(known.get(d.product_id, 1), m)
     _resolve_ds_shortage(data, dp, ds, base, ds_replan, events, known)
 
     res = Result(
@@ -510,7 +513,10 @@ def kpi(data: PlanData, res: Result) -> Dict[str, float]:
     H = data.cal.months
     dem = sum(r.demand for r in res.sku_rows)
     rtf = sum(r.rtf for r in res.sku_rows)
-    unmet_end = sum(r.unmet for r in res.sku_rows if r.month == H)
+    if data.options.unmet_policy == "backlog":  # 마지막 달에 남은 이월
+        unmet_end = sum(r.unmet for r in res.sku_rows if r.month == H)
+    else:  # 판매 손실 합계
+        unmet_end = sum(r.unmet for r in res.sku_rows)
     first = min((r.month for r in res.sku_rows if r.unmet > EPS), default=0)
     ds_min = min((r.cover_months for r in res.ds_rows), default=0.0)
     return {

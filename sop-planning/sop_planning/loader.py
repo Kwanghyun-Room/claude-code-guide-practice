@@ -13,6 +13,7 @@ import csv
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, TypeVar
 
+from . import assumptions as asm
 from .model import (
     Calendar,
     DPBatch,
@@ -216,6 +217,10 @@ def load(folder: str | Path) -> PlanData:
         )
 
     levers = _parse(_rows(folder, "levers"), FILES["levers"], lever)
+    try:
+        assumption_list, options = asm.load(folder)
+    except asm.AssumptionError as e:
+        raise InputError(str(e)) from e
 
     return PlanData(
         cal=cal,
@@ -230,4 +235,6 @@ def load(folder: str | Path) -> PlanData:
         ds_batches=ds_batches,
         scenarios=scenarios,
         levers=levers,
+        options=options,
+        assumptions=assumption_list,
     )

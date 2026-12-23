@@ -4,6 +4,7 @@
     python3 -m sop_planning run      --data data/sample --scenario S2 --out out/S2
     python3 -m sop_planning report   --data data/sample --out out/report.html
     python3 -m sop_planning validate --data data/sample --expected data/sample/expected_base.csv
+    python3 -m sop_planning assumptions --data data/sample [--init]
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
+from . import assumptions as asm
 from . import checks, engine, loader, report
 
 
@@ -51,6 +53,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         except ValueError as e:
             sys.exit(f"시나리오 오류: {e}")
     print(report.kpi_table(base, results, data.cal.label))
+    _print_unconfirmed(data)
     for r in results:
         print(f"\n[{r.scenario_id} {r.name}]")
         for e in r.events:
@@ -62,6 +65,34 @@ def cmd_run(a: argparse.Namespace) -> int:
         for r in results:
             report.write_csv(data, r, out / r.scenario_id)
         print(f"\n결과 CSV → {out}/<시나리오>/")
+    return 0
+
+
+def _print_unconfirmed(data) -> None:  # type: ignore[no-untyped-def]
+    unc = asm.unconfirmed(data.assumptions)
+    if unc:
+        print(f"\n※ 현업 미확인 가정 {len(unc)}건: {', '.join(x.id for x in unc)} "
+              "(내용은 assumptions 명령, 값은 assumptions.csv)")
+
+
+def cmd_assumptions(a: argparse.Namespace) -> int:
+    folder = Path(a.data)
+    path = folder / "assumptions.csv"
+    if a.init:
+        if path.exists():
+            sys.exit(f"{path}가 이미 있습니다. 덮어쓰지 않습니다.")
+        asm.write_defaults(path)
+        print(f"기본 가정 {len(asm.DEFAULTS)}개 → {path}")
+        return 0
+    data = _load(a.data)
+    src = "assumptions.csv" if path.exists() else "내부 기본값 (assumptions.csv 없음)"
+    print(f"가정 {len(data.assumptions)}개 · 출처 {src}")
+    for x in data.assumptions:
+        mark = "  " if x.confirmed else "! "
+        opt = " [옵션]" if x.key else ""
+        print(f"{mark}{x.id} [{x.status}] {x.name}{opt}: {x.value}")
+    n = len(asm.unconfirmed(data.assumptions))
+    print(f"현업 미확인 {n}건 (! 표시)")
     return 0
 
 
@@ -109,10 +140,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     h.add_argument("--out", default="out/report.html")
     h.set_defaults(fn=cmd_report)
 
+    s = sub.add_parser("assumptions", help="가정 목록과 현업 확인 상태 (--init: 기본 assumptions.csv 만들기)")
+    s.add_argument("--data", required=True)
+    s.add_argument("--init", action="store_true", help="입력 폴더에 기본 assumptions.csv를 만든다")
+    s.set_defaults(fn=cmd_assumptions)
+
     v = sub.add_parser("validate", help="L2 현업 계획 재현 검증")
     v.add_argument("--data", required=True)
     v.add_argument("--expected", required=True, help="현업 Excel 월말 재고 CSV")
-    v.add_argument("--tol", type=float, default=0.5, help="기말 재고 허용 오차 (기본 0.5)")
+    v.add_argument("--tol", type=float, help="기말 재고 허용 오차 (생략하면 assumptions.csv의 A14)")
     v.set_defaults(fn=cmd_validate)
 
     a = p.parse_args(argv)

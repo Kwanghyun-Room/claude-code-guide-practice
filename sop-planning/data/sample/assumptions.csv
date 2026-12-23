@@ -1,0 +1,17 @@
+id,name,value,status,key,applies,note
+A01,계산 단위,월,제안,,ALL,월 안의 투입 순서로 생기는 부족은 못 잡음
+A02,계획 기간,demand.csv의 첫 달~마지막 달,제안,,ALL,입력 데이터에서 읽음
+A03,SKU 단위,제품 × 허가 권역 (UDP SKU),제안,,ALL,
+A04,DP 리드타임,dp_sites.csv dp_lt (계획 파일의 생산월→공급월 우선),제안,,ALL,입력 데이터에서 읽음
+A05,DS 투입 시점,dp_sites.csv ds_transfer_lt,제안,,ALL,입력 데이터에서 읽음
+A06,DS 착수→승인,ds_lines.csv prod_lt + qa_lt (DS 계획의 승인월 우선),제안,,DS_REJECT,입력 데이터에서 읽음
+A07,안전재고 계산 기간,3,제안,ss_lookahead_months,ALL,안전재고 개월 수는 products.csv
+A08,Lock 구간,"dp_sites.csv lock_months, Binding 구분 없음",제안,,DEMAND,입력 데이터에서 읽음
+A09,부족 시 지키는 등급 순서,A>B,제안,grade_order,ALL,뒤 등급부터 줄임
+A10,QA 미승인을 미리 아는 개월 수,0,제안,qa_known_months_before,DS_REJECT,0 = 승인 예정월에 앎
+A11,DS 회복 착수,"라인 빈 슬롯에만, 다른 제품 일정은 밀지 않음",제안,,DS_REJECT,
+A12,허가,모든 Site가 모든 권역 허가 보유,제안,,DEMAND,
+A13,못 맞춘 판매계획,backlog,제안,unmet_policy,ALL,"backlog = 다음 달 이월, lost = 판매 손실"
+A14,L2 기말 재고 허용 오차,0.5,제안,l2_tol_end,L2,
+A15,L2 재고 개월 허용 오차,0.05,제안,l2_tol_cover,L2,
+A16,DP 취소 시 Lock 밖부터,Y,제안,cancel_outside_lock_first,ALL,N이면 Lock 여부와 관계없이 등급·시점 순

@@ -18,6 +18,7 @@ python3 -m sop_planning check    --data data/sample                 # L1 입력�
 python3 -m sop_planning validate --data data/sample --expected data/sample/expected_base.csv   # L2
 python3 -m sop_planning run      --data data/sample --out out       # KPI 비교표 + 이벤트 + 결과 CSV
 python3 -m sop_planning report   --data data/sample --out out/report.html   # HTML 비교 보고서
+python3 -m sop_planning assumptions --data data/sample          # 가정 목록과 현업 확인 상태 (--init: 기본 파일 만들기)
 python3 -m unittest discover -s tests                                # 테스트
 ```
 
@@ -39,18 +40,37 @@ python3 -m unittest discover -s tests                                # 테스트
 | `planned_ds_batches.csv` | batch_id, product_id, line_id, start_month, approve_month, kg | **현업 확정 DS 계획.** approve_month와 kg는 비워 둘 수 있다 |
 | `scenarios.csv` | scenario_id, name, description, ds_replan(Y/N) | 선택 |
 | `levers.csv` | scenario_id, lever_type, target, from_month, to_month, value | DEMAND의 target은 `*`, 권역, 제품, SKU 중 하나. DS_REJECT의 target은 DS batch_id |
+| `assumptions.csv` | id, name, value, status, key, applies, note | 선택. 가정 목록과 계산 옵션(아래). 없으면 내부 기본값을 쓰고 모두 '제안' 상태로 본다 |
 
 L2 검증용 `expected_base.csv`의 열은 item_type, item_id, month, end이고, 선택으로 cover_months를 더 넣을 수 있다. 현업 Excel의 월말 재고를 이 형식으로 옮긴다.
 
+## 가정과 옵션 (`assumptions.csv`)
+
+PoC팀이 기본값을 정해 계산을 진행하고, 현업은 확인만 한다. 가정마다 `status`를 `제안` → `현업 확인` → `확정`으로 바꿔 관리한다. `확정`이 아닌 가정은 보고서 맨 위의 경고 띠, 시나리오별 목록, 가정 표에 **현업 미확인**으로 표시되고, `run` 출력 끝에도 나온다. `applies`(ALL / DEMAND / DS_REJECT / L2)는 그 가정이 어느 시나리오에 걸리는지를 정한다.
+
+`key`가 있는 가정은 엔진 옵션이라서, `value`를 바꾸면 계산이 바뀐다.
+
+| ID | key | 기본값 | 바꾸면 |
+|---|---|---|---|
+| A07 | `ss_lookahead_months` | 3 | 안전재고 = 다음 N개월 평균 × 안전재고 개월 |
+| A09 | `grade_order` | `A>B` | 앞 등급을 끝까지 지키고 뒤 등급부터 줄인다. 추가 배정도 이 순서 |
+| A10 | `qa_known_months_before` | 0 | QA 미승인을 승인 예정월보다 N개월 먼저 안다 → 회복 착수와 취소 가능 시점이 당겨짐 |
+| A13 | `unmet_policy` | `backlog` | `lost`면 못 맞춘 판매계획을 이월하지 않고 그 달 손실로 본다. 기말 미충족 = 손실 합계 |
+| A14 | `l2_tol_end` | 0.5 | L2 기말 재고 허용 오차 (`validate --tol`이 있으면 그 값 우선) |
+| A15 | `l2_tol_cover` | 0.05 | L2 재고 개월 허용 오차 |
+| A16 | `cancel_outside_lock_first` | `Y` | `N`이면 DP 취소 시 Lock 여부를 보지 않는다 |
+
+`key`가 없는 가정(A01~A06, A08, A11, A12)은 입력 데이터(products.csv, dp_sites.csv 등)에서 오거나 모델 구조라서, 값을 바꾸려면 해당 입력 파일을 고친다. 파일에 없는 ID는 기본값이 '제안' 상태로 채워진다.
+
 ## 계산 규칙
 
-- **SKU 수불:** 기초 + 입고 − RTF = 기말. 못 맞춘 판매계획은 다음 달로 이월한다.
+- **SKU 수불:** 기초 + 입고 − RTF = 기말. 못 맞춘 판매계획은 다음 달로 이월한다(A13).
 - **DS 수불:** 기초 + QA 승인 − DP 투입 = 기말. DP 투입월 = 생산월 − ds_transfer_lt.
-- **안전재고:** 기준월 다음 3개월 평균 판매계획(DS는 평균 투입량) × 안전재고 개월.
+- **안전재고:** 기준월 다음 3개월(A07) 평균 판매계획(DS는 평균 투입량) × 안전재고 개월.
 - **DP 추가 배정 목표:** 늘어난 판매계획 기준의 안전재고. Base가 이미 그 달에 안전재고 아래였다면 Base 수준까지만 채운다. 그래서 Base의 문제가 시나리오 효과에 섞이지 않는다.
 - **Lock:** 계획 시작부터 `lock_months` 개월 동안은 DP를 추가 배정하지 않는다. DS 부족 때문에 어쩔 수 없이 Lock 구간 배치를 취소하면 "Lock 구간"으로 표시한다(용역비 확인용).
-- **알게 되는 시점:** QA 미승인은 승인 예정월에 알게 된다고 가정한다. 그보다 앞선 DS 추가 착수나, 그 전에 이미 투입한 DP 배치의 취소는 하지 않는다.
-- **DP 취소 순서:** 시나리오 추가분 → Lock 밖 → 등급 B → 부족한 달에 가까운 배치.
+- **알게 되는 시점:** QA 미승인은 기본으로 승인 예정월에 알게 된다고 가정한다(A10). 그보다 앞선 DS 추가 착수나, 그 전에 이미 투입한 DP 배치의 취소는 하지 않는다.
+- **DP 취소 순서:** 시나리오 추가분 → Lock 밖(A16) → 뒤 등급(A09) → 부족한 달에 가까운 배치.
 - 시나리오는 Base보다 **더** 나빠진 DS 부족만 해결한다. Base 자체의 DS 음수는 L1 오류로 먼저 고쳐야 한다.
 
 ## 샘플 데이터

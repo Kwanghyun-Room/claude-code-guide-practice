@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 from typing import Callable, List, Sequence, Tuple
 
+from . import assumptions as asm
 from .checks import Finding
 from .engine import Result
 from .model import PlanData
@@ -113,6 +114,14 @@ td.low{background:var(--warns);color:var(--warn)}
 .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
 svg text{font-size:10px;fill:var(--sub)}
 .note{font-size:12px;color:var(--sub);margin:6px 0 0}
+.banner{background:var(--warns);border:1px solid #e9c46a;color:#5c3d00;border-radius:8px;padding:12px 16px}
+.banner a{color:inherit;font-weight:600}
+.banner.ok{background:var(--goods);border-color:#9fd3b2;color:#1d5234}
+tr.unc td{background:#fffaf0}
+.tag.제안,.tag.현업{background:var(--warns);color:var(--warn)}
+.tag.확정{background:var(--goods);color:var(--good)}
+.tag.opt{background:#eef0f3;color:var(--sub)}
+.asm{font-size:13px;margin:6px 0 0}
 """
 
 
@@ -136,7 +145,13 @@ def build_html(
       f"<title>S&amp;OP What-if 보고서</title><style>{CSS}</style></head><body><div class='wrap'>")
     a(f"<header><h1>S&amp;OP What-if 보고서</h1><p class='meta'>입력 {_e(source)} · 기간 {L(1)} ~ {L(H)} ({H}개월) · "
       f"생성 {dt.datetime.now():%Y-%m-%d %H:%M} · Base = 입력된 확정 DP·DS 계획</p></header>")
-    a("<nav>" + "".join(f"<a href='#{_e(r.scenario_id)}'>{_e(r.scenario_id)} {_e(r.name)}</a>" for r in scenarios) + "</nav>")
+    a("<nav>" + "".join(f"<a href='#{_e(r.scenario_id)}'>{_e(r.scenario_id)} {_e(r.name)}</a>" for r in scenarios) + "<a href='#assumptions'>가정</a></nav>")
+    unc = asm.unconfirmed(data.assumptions)
+    if unc:
+        a(f"<div class='banner'><b>현업 미확인 가정 {len(unc)}건</b> — 아래 결과는 PoC팀이 정한 기본값으로 계산했습니다. "
+          f"현업이 확정하기 전까지 판단 근거로 쓸 때 주의하세요. <a href='#assumptions'>가정 목록 보기</a></div>")
+    else:
+        a("<div class='banner ok'>모든 가정을 현업이 확정했습니다.</div>")
 
     # L1
     errs = [f for f in findings if f.level == "error"]
@@ -166,16 +181,25 @@ def build_html(
                     cls = "bad" if (v - bv) * worse > 1e-9 else ""
             a(f"<td class='{cls}'>{_e(text)}</td>")
         a("</tr>")
-    a("</tbody></table></div><p class='note'>빨간 값은 Base보다 나빠진 항목입니다. 미충족은 다음 달로 이월되며, 기말 미충족은 계획 마지막 달에 남은 이월 물량입니다.</p></section>")
+    policy = ("미충족은 다음 달로 이월되며, 기말 미충족은 계획 마지막 달에 남은 이월 물량입니다."
+              if data.options.unmet_policy == "backlog"
+              else "미충족은 이월하지 않고 그 달 판매 손실로 보며, 기말 미충족은 기간 전체 손실 합계입니다.")
+    a(f"</tbody></table></div><p class='note'>빨간 값은 Base보다 나빠진 항목입니다. {policy} (가정 A13)</p></section>")
 
     for r in scenarios:
         a(f"<section class='card' id='{_e(r.scenario_id)}'><h2>{_e(r.scenario_id)} · {_e(r.name)}</h2>")
         sc = data.scenarios.get(r.scenario_id)
         if sc:
             a(f"<p class='meta'>{_e(sc.description)} · DS 추가 착수 {'허용' if sc.ds_replan else '안 함'}</p>")
+        types = {lv.lever_type for lv in data.levers if lv.scenario_id == r.scenario_id}
+        su = asm.unconfirmed(data.assumptions, types)
+        if su:
+            a("<p class='asm'><span class='tag warn'>현업 미확인 가정 " + str(len(su)) + "건</span>"
+              + ", ".join(f"<a href='#asm-{_e(x.id)}'>{_e(x.id)} {_e(x.name)}</a>" for x in su) + "</p>")
 
         # 미충족 히트맵
-        a("<h3>판매계획 미충족 (SKU × 월, unit · 이월 포함)</h3><div class='scroll'><table><thead><tr><th>SKU (등급)</th>")
+        carry = "이월 포함" if data.options.unmet_policy == "backlog" else "그 달 손실"
+        a(f"<h3>판매계획 미충족 (SKU × 월, unit · {carry})</h3><div class='scroll'><table><thead><tr><th>SKU (등급)</th>")
         a("".join(f"<th>{L(m)[2:]}</th>" for m in months) + "</tr></thead><tbody>")
         for sku in data.skus.values():
             a(f"<tr><td>{_e(sku.sku_id)} <span class='d' style='display:inline'>({_e(sku.grade)})</span></td>")
@@ -217,8 +241,27 @@ def build_html(
         a("".join(f"<li><span class='tag {'warn' if e.kind in ('no_capacity', 'ds_replan_fail', 'ds_negative') else ''}'>{_e(e.kind)}</span>{_e(e.message)}</li>" for e in r.events) or "<li>이벤트 없음</li>")
         a("</ul></section>")
 
+    a(_assumption_section(data))
     a("</div></body></html>")
     return "".join(parts)
+
+
+def _assumption_section(data: PlanData) -> str:
+    items = data.assumptions
+    n_unc = len(asm.unconfirmed(items))
+    out = [f"<section class='card' id='assumptions'><h2>가정 ({len(items)}개 · 현업 미확인 {n_unc}건)</h2>",
+           "<p class='meta'>값은 입력 폴더의 assumptions.csv에서 바꿉니다. '옵션' 표시가 있는 가정은 값을 바꾸면 계산이 바뀌고, "
+           "나머지는 입력 데이터나 모델 구조를 기록한 것입니다. 상태가 '확정'이 아닌 가정은 현업 미확인입니다.</p>",
+           "<div class='scroll'><table><thead><tr><th>ID</th><th class='t'>가정</th><th class='t'>적용 값</th><th class='t'>상태</th>"
+           "<th class='t'>적용 범위</th><th class='t'>비고</th></tr></thead><tbody>"]
+    scope = {"ALL": "전체", "DEMAND": "판매계획 증가", "DS_REJECT": "DS 품질 미승인", "L2": "L2 검증"}
+    for x in items:
+        opt = f" <span class='tag opt'>옵션</span>" if x.key else ""
+        out.append(f"<tr id='asm-{_e(x.id)}' class='{'' if x.confirmed else 'unc'}'><td>{_e(x.id)}</td><td class='t'>{_e(x.name)}{opt}</td>"
+                   f"<td class='t'>{_e(x.value)}</td><td class='t'><span class='tag {_e(x.status.split()[0])}'>{_e(x.status)}</span></td>"
+                   f"<td class='t'>{scope.get(x.applies, _e(x.applies))}</td><td class='t'>{_e(x.note)}</td></tr>")
+    out.append("</tbody></table></div></section>")
+    return "".join(out)
 
 
 def _ko(status: str) -> str:

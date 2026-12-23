@@ -89,12 +89,13 @@ class Diff:
 
 
 def l2_validate(
-    data: PlanData, base: Result, expected_csv: str | Path, tol: float = 0.5
+    data: PlanData, base: Result, expected_csv: str | Path, tol: Optional[float] = None
 ) -> Tuple[int, List[Diff]]:
     """expected_csv 열: item_type(SKU|DS), item_id, month(YYYY-MM), end[, cover_months]
 
     반환: (비교한 셀 수, 허용오차를 넘은 차이 목록)
     """
+    tol_end = data.options.l2_tol_end if tol is None else tol
     cells = 0
     diffs: List[Diff] = []
     with Path(expected_csv).open(encoding="utf-8-sig", newline="") as f:
@@ -114,7 +115,7 @@ def l2_validate(
                 cells += 1
                 exp = float(raw)
                 act = None if hit is None else float(getattr(hit, fld))
-                limit = tol if fld == "end" else 0.05
+                limit = tol_end if fld == "end" else data.options.l2_tol_cover
                 if act is None or abs(act - exp) > limit:
                     diffs.append(Diff(t, iid, mlab, fld, exp, act))
     return cells, diffs
