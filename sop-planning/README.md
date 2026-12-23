@@ -1,0 +1,80 @@
+# S&OP What-if Planner (PoC)
+
+현업이 확정한 DP·DS 생산계획을 **Base**로 받아 수불만 계산하고, 시나리오가 생기면 **영향받는 부분만** 다시 계산한다(계획 입력형, B안). 그래서 Base 대비 차이가 곧 시나리오 효과다.
+
+| 시나리오 | 무엇을 바꾸나 | 엔진이 하는 일 |
+|---|---|---|
+| 판매계획 증가 (`DEMAND`) | 권역·제품·SKU 판매계획 ± % | 늘어난 SKU만 DP 추가 배정 (Lock 밖, 빈 슬롯, priority 순) → DS가 모자라면 DS 추가 착수 또는 추가분 취소 |
+| DS 품질 미승인 (`DS_REJECT`) | 진행 중이거나 계획된 DS 배치 1개 | DS 재고에서 빼고 → DS 추가 착수 시도 → 그래도 모자라면 그 DS를 쓰는 DP 배치 취소 → RTF 미충족 |
+
+외부 패키지 없이 Python 3.9 이상에서 돈다.
+
+## 실행
+
+`sop-planning` 폴더에서 실행한다.
+
+```bash
+python3 -m sop_planning check    --data data/sample                 # L1 입력·수불 검증
+python3 -m sop_planning validate --data data/sample --expected data/sample/expected_base.csv   # L2
+python3 -m sop_planning run      --data data/sample --out out       # KPI 비교표 + 이벤트 + 결과 CSV
+python3 -m sop_planning report   --data data/sample --out out/report.html   # HTML 비교 보고서
+python3 -m unittest discover -s tests                                # 테스트
+```
+
+`run`과 `report`는 `--scenario S2 S3`처럼 시나리오를 골라 돌릴 수 있다. 생략하면 `scenarios.csv`의 시나리오를 전부 돌린다.
+
+## 입력 (CSV 폴더 하나)
+
+월은 모두 `YYYY-MM` 형식으로 쓴다. 계획 기간은 `demand.csv`에 나온 첫 달부터 마지막 달까지다. 계획 시작 전에 착수한 배치(진행 중인 배치)는 시작월보다 이른 달로 적는다.
+
+| 파일 | 열 | 비고 |
+|---|---|---|
+| `products.csv` | product_id, dp_batch_units, ds_kg_per_dp_batch, ds_batch_kg, ds_ss_months, dp_ss_months | DS 환산량은 함량·Overfill·수율을 미리 곱한 값 |
+| `skus.csv` | sku_id, product_id, region, grade | UDP SKU = 제품 × 허가 권역. 공급이 부족하면 등급 B부터 줄인다 |
+| `dp_sites.csv` | site_id, type, slots, priority, dp_lt, ds_transfer_lt, lock_months | priority는 **추가 배정할 때만** 쓴다 |
+| `ds_lines.csv` | line_id, slots, prod_lt, qa_lt | 승인월 = 착수월 + prod_lt + qa_lt |
+| `demand.csv` | sku_id, month, qty | 월별 판매계획 |
+| `initial_stock.csv` | item_type(SKU/DS), item_id, qty | SKU는 unit, DS는 kg (승인 재고) |
+| `planned_dp_batches.csv` | batch_id, sku_id, site_id, prod_month, supply_month, units, ds_kg | **현업 확정 DP 계획.** supply_month, units, ds_kg는 비워 두면 기준정보로 채운다 |
+| `planned_ds_batches.csv` | batch_id, product_id, line_id, start_month, approve_month, kg | **현업 확정 DS 계획.** approve_month와 kg는 비워 둘 수 있다 |
+| `scenarios.csv` | scenario_id, name, description, ds_replan(Y/N) | 선택 |
+| `levers.csv` | scenario_id, lever_type, target, from_month, to_month, value | DEMAND의 target은 `*`, 권역, 제품, SKU 중 하나. DS_REJECT의 target은 DS batch_id |
+
+L2 검증용 `expected_base.csv`의 열은 item_type, item_id, month, end이고, 선택으로 cover_months를 더 넣을 수 있다. 현업 Excel의 월말 재고를 이 형식으로 옮긴다.
+
+## 계산 규칙
+
+- **SKU 수불:** 기초 + 입고 − RTF = 기말. 못 맞춘 판매계획은 다음 달로 이월한다.
+- **DS 수불:** 기초 + QA 승인 − DP 투입 = 기말. DP 투입월 = 생산월 − ds_transfer_lt.
+- **안전재고:** 기준월 다음 3개월 평균 판매계획(DS는 평균 투입량) × 안전재고 개월.
+- **DP 추가 배정 목표:** 늘어난 판매계획 기준의 안전재고. Base가 이미 그 달에 안전재고 아래였다면 Base 수준까지만 채운다. 그래서 Base의 문제가 시나리오 효과에 섞이지 않는다.
+- **Lock:** 계획 시작부터 `lock_months` 개월 동안은 DP를 추가 배정하지 않는다. DS 부족 때문에 어쩔 수 없이 Lock 구간 배치를 취소하면 "Lock 구간"으로 표시한다(용역비 확인용).
+- **알게 되는 시점:** QA 미승인은 승인 예정월에 알게 된다고 가정한다. 그보다 앞선 DS 추가 착수나, 그 전에 이미 투입한 DP 배치의 취소는 하지 않는다.
+- **DP 취소 순서:** 시나리오 추가분 → Lock 밖 → 등급 B → 부족한 달에 가까운 배치.
+- 시나리오는 Base보다 **더** 나빠진 DS 부족만 해결한다. Base 자체의 DS 음수는 L1 오류로 먼저 고쳐야 한다.
+
+## 샘플 데이터
+
+`data/sample`은 `tools/make_sample.py`로 만든 가상 데이터다. 이전 What-if 미니 데모와 같은 구성(제품 PA·PB, 권역 US·EU·ROW, Site CMO-A·CMO-B·INH, DS 라인 1개, 2027년 12개월)이다. `expected_base.csv`는 엔진의 Base 결과를 현업 값인 것처럼 저장한 연습용 파일이다.
+
+| | Base | S1 판매계획 증가 | S2 DS 품질 미승인 | S3 동시 |
+|---|---|---|---|---|
+| 충족률 | 100% | 100% | 95.5% | 93.6% |
+| DP 추가 / 취소 | 0 / 0 | 8 / 0 | 0 / 6 | 6 / 8 |
+| DS 추가 착수 | 0 | 1 | 0 | 2 |
+
+S2에서는 4월에 미승인을 알아도, DS 리드타임이 3개월이라 5~6월 부족을 DS 추가 착수로 막지 못한다.
+
+## 실데이터로 바꿀 때
+
+1. `data/<이름>/` 폴더를 만들고 위 표의 CSV를 넣는다. 계획 파일 두 개는 현업 확정본을 쓴다. 실데이터는 저장소에 커밋하지 않는다.
+2. `check`로 L1 검증을 하고, 오류(Base DS 음수, 배치 ID 중복)를 먼저 해결한다.
+3. 현업 Excel의 월말 재고를 `expected_base.csv`로 옮겨 `validate`를 돌린다. 차이가 0이 되거나 원인을 설명할 수 있어야 시나리오 결과를 믿을 수 있다.
+4. `levers.csv`에 시나리오를 적고 `report`를 돌린다.
+
+## 아직 없는 것
+
+- 계획 생성형(A안, L3 검증). Base DP·DS 계획을 엔진이 직접 짜는 기능
+- 취소된 DP 배치를 다른 달이나 다른 Site로 다시 배정하는 기능
+- CMO별 Binding·Semi-binding 구분, 약정 물량, 용역비 손익
+- 월 안의 투입 순서(월 단위 계산의 한계)
