@@ -72,7 +72,7 @@ ul.find{margin:0;padding:0;list-style:none}ul.find li{padding:5px 0;border-botto
 @media (max-width:980px){.sc{grid-template-columns:1fr}}
 .builder{position:sticky;top:78px;max-height:calc(100vh - 96px);overflow:auto}
 .builder label{display:block;font-size:12px;color:var(--sub);margin:8px 0 3px}
-.builder select,.builder input[type=number]{width:100%;font:inherit;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+.builder select,.builder input[type=number],.builder input[type=text]{width:100%;font:inherit;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
 .lever{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:10px 0;position:relative}
 .lever h4{margin:0;font-size:13px}
 .lever .rm{position:absolute;top:6px;right:8px;border:0;background:none;color:var(--sub);font-size:16px;cursor:pointer}
@@ -83,6 +83,12 @@ ul.find{margin:0;padding:0;list-style:none}ul.find li{padding:5px 0;border-botto
 .chk{display:flex!important;gap:6px;align-items:center;color:var(--ink)!important;font-size:13px!important;margin:12px 0!important}
 .btn.primary{background:var(--acc);color:#fff;width:100%;padding:8px;font-weight:600}
 .btn.primary:hover{background:#0b5a57}
+.savebox{border-top:1px solid var(--line);margin-top:16px;padding-top:6px}
+.savebox h3{margin:8px 0 0;font-size:14px;color:var(--ink)}
+.savebox .row{display:grid;grid-template-columns:90px 1fr;gap:8px}
+.savebox .btns{display:flex;gap:8px;margin-top:10px}
+.btn.danger{border-color:var(--bad);color:var(--bad)}.btn.danger:hover{background:var(--bads)}
+#sv-msg.ok{color:var(--good)}#sv-msg.err{color:var(--bad);background:none;border:0;padding:0}
 .hint{font-size:12px;color:var(--warn);background:var(--warns);border-radius:6px;padding:6px 8px;margin:6px 0 0}
 td.bad,.bad{color:var(--bad);font-weight:600}
 td.good{color:var(--good);font-weight:600}
@@ -125,6 +131,17 @@ ul.log{margin:0;padding:0;list-style:none}ul.log li{padding:4px 0;border-bottom:
         <div id="lever-hint"></div>
         <label class="chk"><input type="checkbox" id="replan" checked> DS가 모자라면 회복 착수를 시도</label>
         <button class="btn primary" id="run">계산</button>
+        <div class="savebox">
+          <h3>저장</h3>
+          <p class="note">입력 폴더의 scenarios.csv와 levers.csv에 씁니다. CLI의 run·report도 저장된 시나리오를 그대로 씁니다.</p>
+          <div class="row">
+            <div><label for="sv-id">ID</label><input type="text" id="sv-id" maxlength="20" placeholder="S5"></div>
+            <div><label for="sv-name">이름</label><input type="text" id="sv-name" maxlength="60" placeholder="예: 증가 + CMO-B 증설"></div>
+          </div>
+          <label for="sv-desc">설명 (선택)</label><input type="text" id="sv-desc" maxlength="200">
+          <div class="btns"><button class="btn" id="save">저장</button><button class="btn danger hidden" id="del">이 시나리오 삭제</button></div>
+          <p class="note" id="sv-msg"></p>
+        </div>
       </aside>
       <div id="result"><section><p class="placeholder">왼쪽에서 조건을 고르고 <b>계산</b>을 누르세요.<br>저장된 시나리오를 불러와서 고쳐 써도 됩니다.</p></section></div>
     </div>
@@ -277,8 +294,7 @@ async function loadOptions() {
   const r = await fetch("/api/scenario/options");
   OPT = await r.json();
   if (!r.ok) throw new Error(OPT.error || r.statusText);
-  $("#preset").innerHTML = `<option value="">선택…</option>` +
-    OPT.scenarios.map(sc => `<option value="${esc(sc.id)}">${esc(sc.id)} · ${esc(sc.name)}</option>`).join("");
+  fillPresets("");
   renderLevers();
   const m = location.hash.match(/^#scenario(?:=([\w-]+))?$/);  // #scenario=S4 → 그 시나리오를 바로 연다
   if (m) {
@@ -286,6 +302,56 @@ async function loadOptions() {
     if (m[1] && OPT.scenarios.some(x => x.id === m[1])) { $("#preset").value = m[1]; $("#preset").onchange(); }
   }
 }
+
+function fillPresets(selected) {
+  $("#preset").innerHTML = `<option value="">선택…</option>` +
+    OPT.scenarios.map(sc => `<option value="${esc(sc.id)}">${esc(sc.id)} · ${esc(sc.name)}</option>`).join("");
+  $("#preset").value = selected;
+  const sc = OPT.scenarios.find(x => x.id === selected);
+  $("#sv-id").value = sc ? sc.id : OPT.next_id;
+  $("#sv-name").value = sc ? sc.name : "";
+  $("#sv-desc").value = sc ? sc.description : "";
+  $("#del").classList.toggle("hidden", !sc);
+}
+
+function svMsg(text, cls) {
+  const el = $("#sv-msg");
+  el.textContent = text;
+  el.className = "note " + (cls || "");
+}
+
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  return {r, d: await r.json()};
+}
+
+$("#save").onclick = async () => {
+  const body = {id: $("#sv-id").value.trim(), name: $("#sv-name").value.trim(), description: $("#sv-desc").value.trim(),
+                ds_replan: $("#replan").checked, levers, overwrite: false};
+  try {
+    let {r, d} = await post("/api/scenario/save", body);
+    if (r.status === 409 && d.exists) {
+      if (!confirm(`${body.id} 시나리오가 이미 있습니다. 지금 조건으로 덮어쓸까요?`)) { svMsg("저장하지 않았습니다."); return; }
+      ({r, d} = await post("/api/scenario/save", {...body, overwrite: true}));
+    }
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    OPT = d.options;
+    fillPresets(d.saved);
+    svMsg(`${d.saved} 저장했습니다 (scenarios.csv, levers.csv). 이전 파일은 .bak으로 남겼습니다.`, "ok");
+  } catch (e) { svMsg(e.message, "err"); }
+};
+
+$("#del").onclick = async () => {
+  const id = $("#preset").value;
+  if (!id || !confirm(`${id} 시나리오를 scenarios.csv와 levers.csv에서 지울까요?\n(이전 파일은 .bak으로 남습니다)`)) return;
+  try {
+    const {r, d} = await post("/api/scenario/delete", {id});
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    OPT = d.options;
+    fillPresets("");
+    svMsg(`${d.deleted} 삭제했습니다. 화면의 조건은 그대로 남아 있어서 다른 ID로 다시 저장할 수 있습니다.`, "ok");
+  } catch (e) { svMsg(e.message, "err"); }
+};
 
 function newLever(type) {
   const M = OPT.months, site = OPT.sites[0];
@@ -350,9 +416,11 @@ $("#levers").addEventListener("click", e => {
 document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => { levers.push(newLever(b.dataset.add)); renderLevers(); });
 $("#preset").onchange = () => {
   const sc = OPT.scenarios.find(x => x.id === $("#preset").value);
-  if (!sc) return;
+  if (!sc) { fillPresets(""); return; }
   levers = sc.levers.map(l => ({...l}));
   $("#replan").checked = sc.ds_replan;
+  fillPresets(sc.id);
+  svMsg("");
   renderLevers();
   runScenario(`${sc.id} · ${sc.name}`);
 };
@@ -369,7 +437,7 @@ $("#pane-master").addEventListener("click", e => {
     const site = OPT.sites.find(x => x.site_id === t.dataset.cap);
     levers.push({type: "CAPACITY", target: site.site_id, value: 1, from: site.first_open, to: OPT.months[OPT.months.length - 1]});
   }
-  $("#preset").value = "";
+  fillPresets("");
   renderLevers();
   showTab("scenario");
 });

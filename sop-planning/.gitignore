@@ -10,3 +10,7 @@ data/*
 
 .DS_Store
 __pycache__/
+
+# 시나리오 저장 시 남는 백업·임시 파일
+*.bak
+.*.tmp
