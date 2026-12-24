@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import math
 import re
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import assumptions as asm
-from . import checks, engine, report
+from . import checks, engine, report, sensitivity
 from .model import Lever, PlanData
 
 
@@ -416,4 +417,46 @@ def compare_view(
         "unmet_label": "기말 이월" if backlog else "기간 손실 합계",
         "horizon_end": L(H),
         "unconfirmed": [{"id": a.id, "name": a.name} for a in asm.unconfirmed(data.assumptions, types)],
+    }
+
+
+# ---------------------------------------------------------------- 가정 관리
+
+APPLIES_TEXT = {"ALL": "모든 계산", "DEMAND": "판매계획 증감 시나리오", "DS_REJECT": "DS 미승인 시나리오", "L2": "L2 검증만"}
+VALUE_INPUT: Dict[str, Dict[str, object]] = {  # 옵션 가정의 입력 칸
+    "ss_lookahead_months": {"type": "number", "min": 1, "step": 1, "unit": "개월"},
+    "grade_order": {"type": "text", "placeholder": "A>B"},
+    "unmet_policy": {"type": "select", "choices": [["backlog", "backlog (다음 달 이월)"], ["lost", "lost (판매 손실)"]]},
+    "qa_known_months_before": {"type": "number", "min": 0, "step": 1, "unit": "개월 전"},
+    "cancel_outside_lock_first": {"type": "select", "choices": [["Y", "Y (Lock 밖부터)"], ["N", "N (등급·시점 순)"]]},
+    "l2_tol_end": {"type": "number", "min": 0, "step": "any"},
+    "l2_tol_cover": {"type": "number", "min": 0, "step": "any"},
+}
+
+
+def assumption_view(data: PlanData, folder: str) -> Dict[str, object]:
+    impact = sensitivity.summary(data, folder)
+    rows = []
+    for a in data.assumptions:
+        rows.append({
+            "id": a.id, "name": a.name, "value": a.value, "status": a.status, "key": a.key,
+            "applies": a.applies, "applies_text": APPLIES_TEXT.get(a.applies, a.applies), "note": a.note,
+            "kind": "옵션" if a.key else "기록",
+            "input": VALUE_INPUT.get(a.key) if a.key else None,
+            "impact": impact.get(a.id) or {"level": "검증" if a.applies == "L2" else "-",
+                                           "text": "계산 결과에는 영향 없음 (L2 검증 판정만 바뀜)" if a.applies == "L2"
+                                           else "" if not a.key else "비교할 다른 값이 없음"},
+        })
+    counts = {s: sum(1 for a in data.assumptions if a.status == s) for s in asm.STATUSES}
+    rank = {"큼": 0, "있음": 1}
+    ask_first = sorted((r for r in rows if r["status"] != asm.CONFIRMED and r["impact"]["level"] in rank),
+                       key=lambda r: (rank[r["impact"]["level"]], -float(r["impact"].get("max_pp", 0))))
+    return {
+        "rows": rows,
+        "statuses": list(asm.STATUSES),
+        "counts": counts,
+        "source": "assumptions.csv" if (Path(folder) / "assumptions.csv").exists() else "내부 기본값 (저장하면 assumptions.csv를 만듭니다)",
+        "ask_first": [{"id": r["id"], "name": r["name"], "level": r["impact"]["level"], "text": r["impact"]["text"]} for r in ask_first],
+        "scenarios": [{"id": sid, "name": sc.name} for sid, sc in data.scenarios.items()],
+        "l2_file": (Path(folder) / "expected_base.csv").exists(),
     }

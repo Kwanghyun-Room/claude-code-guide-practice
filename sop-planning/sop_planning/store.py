@@ -1,4 +1,4 @@
-"""시나리오를 입력 폴더의 scenarios.csv, levers.csv에 저장·삭제한다.
+"""시나리오(scenarios.csv, levers.csv)와 가정 상태(assumptions.csv)를 입력 폴더에 저장한다.
 
 원본은 파일이라는 원칙을 지킨다: 화면에서 저장한 시나리오는 CLI run·report도 그대로 쓴다.
 - 다른 시나리오의 행, 열 순서, 인코딩(Excel용 BOM)은 그대로 둔다
@@ -12,9 +12,11 @@ import os
 import re
 import shutil
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
 
+from . import assumptions as asm
 from .loader import FILES
 from .model import Calendar, Lever
 
@@ -146,3 +148,61 @@ def delete(folder: str | Path, scenario_id: str) -> None:
     lv_head, lv_rows, lv_enc = _read(lv_path, LV_FIELDS)
     _write(lv_path, lv_head, [r for r in lv_rows if r.get("scenario_id", "").strip() != sid], lv_enc)
     _write(sc_path, sc_head, [r for r in sc_rows if r.get("scenario_id", "").strip() != sid], sc_enc)
+
+
+# ---------------------------------------------------------------- 가정 (assumptions.csv)
+
+NOTE_MAX = 200
+
+
+def save_assumptions(folder: str | Path, current: Sequence[asm.Assumption], changes: Sequence[Dict[str, str]]) -> List[str]:
+    """가정의 상태·비고·값(옵션 가정만)을 바꿔 assumptions.csv에 쓴다. 바뀐 id 목록을 돌려준다.
+
+    current: 지금 읽힌 가정 목록 (파일에 없는 기본 가정도 포함). 파일이 없으면 이 목록으로 새로 만든다.
+    값이 계산 옵션으로 읽히지 않으면 쓰기 전에 AssumptionError를 낸다.
+    """
+    items = {a.id: a for a in current}
+    updated = dict(items)
+    touched: List[str] = []
+    for ch in changes:
+        aid = str(ch.get("id", "")).strip()
+        a = items.get(aid)
+        if a is None:
+            raise StoreError(f"가정 {aid or '(빈 ID)'}가 없습니다")
+        status = str(ch.get("status", a.status)).strip()
+        if status not in asm.STATUSES:
+            raise StoreError(f"{aid}: 상태는 {'/'.join(asm.STATUSES)} 중 하나여야 합니다")
+        note = str(ch.get("note", a.note)).strip()
+        if len(note) > NOTE_MAX or "\n" in note:
+            raise StoreError(f"{aid}: 비고는 한 줄, {NOTE_MAX}자 이내로 쓰세요")
+        value = str(ch.get("value", a.value)).strip()
+        if value != a.value and not a.key:
+            raise StoreError(f"{aid} {a.name}은 기록용 가정이라 값은 입력 파일에서 정해집니다. 상태와 비고만 바꿀 수 있습니다")
+        if not value:
+            raise StoreError(f"{aid}: 값을 비울 수 없습니다")
+        new = replace(a, status=status, note=note, value=value)
+        if new != a:
+            updated[aid] = new
+            touched.append(aid)
+    if not touched:
+        return []
+    asm.build_options(list(updated.values()))  # 잘못된 값이면 여기서 멈춘다 (파일은 그대로)
+
+    path = Path(folder) / "assumptions.csv"
+    existed = path.exists()
+    header, rows, enc = _read(path, asm.FIELDS)
+    if not existed:  # 지금 쓰는 기본값 전체로 새 파일을 만든다
+        rows = [_asm_row(a) for a in current]
+    at = {r.get("id", "").strip(): i for i, r in enumerate(rows)}
+    for aid in touched:
+        a = updated[aid]
+        if aid in at:
+            rows[at[aid]].update({"value": a.value, "status": a.status, "note": a.note})
+        else:  # 파일에 없던 기본 가정은 끝에 붙인다
+            rows.append(_asm_row(a))
+    _write(path, header, rows, enc)
+    return touched
+
+
+def _asm_row(a: asm.Assumption) -> Dict[str, str]:
+    return {f: str(getattr(a, f)) for f in asm.FIELDS}
