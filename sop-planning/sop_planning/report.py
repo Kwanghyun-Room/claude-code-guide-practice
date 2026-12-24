@@ -218,7 +218,7 @@ def build_html(
         a("<h3>DS 승인재고 (kg, 월말)</h3><div class='legend'><span><i style='border-color:var(--acc)'></i>시나리오</span>"
           "<span><i style='border-color:var(--sub);border-top-style:dashed'></i>Base</span><span><i style='border-color:var(--warn);border-top-style:dotted'></i>안전재고</span></div><div class='charts'>")
         for pid in data.products:
-            a(_ds_chart(data, base, r, pid))
+            a(ds_chart(data, base, r, pid))
         a("</div>")
 
         # 배치 변경
@@ -268,7 +268,7 @@ def _ko(status: str) -> str:
     return {"added": "추가", "cancelled": "취소", "rejected": "QA 미승인", "planned": "계획"}.get(status, status)
 
 
-def _ds_chart(data: PlanData, base: Result, scen: Result, pid: str) -> str:
+def ds_chart(data: PlanData, base: Result, scen: Result, pid: str) -> str:
     W, Hh, pl, pr, pt, pb = 420, 190, 36, 8, 10, 24
     months = list(data.cal.range)
     s = [scen.ds_row(pid, m).end for m in months]

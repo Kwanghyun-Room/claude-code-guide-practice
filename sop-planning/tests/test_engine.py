@@ -35,6 +35,12 @@ class CalendarTest(unittest.TestCase):
         for i in range(-5, 20):
             self.assertEqual(cal.idx(cal.label(i)), i)
 
+    def test_invalid_month_is_rejected(self) -> None:
+        cal = Calendar("2027-01", 12)
+        for bad in ("2027-13", "2027-00"):
+            with self.assertRaises(ValueError):
+                cal.idx(bad)
+
 
 class LoaderTest(unittest.TestCase):
     def test_blank_columns_are_derived_from_master(self) -> None:
@@ -265,6 +271,60 @@ class LicenseTest(unittest.TestCase):
             loader.load(tmp)
 
 
+class MasterLeverTest(unittest.TestCase):
+    """기준정보 변경 조건: CAPACITY(슬롯 증설), LICENSE(허가 취득)."""
+
+    def setUp(self) -> None:
+        self.data = loader.load(SAMPLE)
+        self.base = engine.run_base(self.data)
+        self.s1 = [x for x in self.data.levers if x.scenario_id == "S1"]
+        self.m = self.data.cal.idx
+
+    def run_with(self, *extra: Lever) -> engine.Result:
+        return engine.run_scenario(self.data, self.s1 + list(extra), ds_replan=True, base=self.base)
+
+    def test_license_lets_pb_us_use_inh_from_its_month(self) -> None:
+        r = self.run_with(Lever("X", "LICENSE", "INH:PB-US", self.m("2027-04")))
+        pb = [b for b in r.dp_batches if b.status == "added" and b.sku_id == "PB-US"]
+        self.assertTrue(pb)
+        for b in pb:
+            self.assertEqual(b.site_id, "INH")
+            self.assertGreaterEqual(b.prod_month, self.m("2027-04"))
+            self.assertIn("신규 허가", b.note)
+        self.assertLess(r.kpi["unmet_units"], engine.run_named(self.data, "S1", self.base).kpi["unmet_units"])
+
+    def test_capacity_adds_slots_only_inside_its_months(self) -> None:
+        r = self.run_with(Lever("X", "CAPACITY", "CMO-B", self.m("2027-05"), self.m("2027-08"), 1))
+        extra = [b for b in r.dp_batches if b.status == "added" and b.site_id == "CMO-B"]
+        self.assertTrue(extra)
+        for b in extra:
+            self.assertTrue(self.m("2027-05") <= b.prod_month <= self.m("2027-08"), b)
+            self.assertIn("증설 슬롯", b.note)
+        used: dict = {}
+        for b in r.dp_batches:
+            if b.status != "cancelled" and b.site_id == "CMO-B":
+                used[b.prod_month] = used.get(b.prod_month, 0) + 1
+        for m, n in used.items():
+            limit = 3 + (1 if self.m("2027-05") <= m <= self.m("2027-08") else 0)
+            self.assertLessEqual(n, limit, m)
+
+    def test_master_levers_alone_change_nothing(self) -> None:
+        r = engine.run_scenario(self.data, [Lever("X", "CAPACITY", "INH", None, None, 2),
+                                            Lever("X", "LICENSE", "INH:PB-US", None)], base=self.base)
+        self.assertEqual(r.kpi, engine.run_scenario(self.data, [], base=self.base).kpi)
+
+    def test_bad_master_levers_are_errors(self) -> None:
+        for lv in (Lever("X", "CAPACITY", "NOPE", None, None, 1), Lever("X", "CAPACITY", "INH", None, None, 0),
+                   Lever("X", "CAPACITY", "INH", None, None, 1.5), Lever("X", "LICENSE", "INH-PB-US", None),
+                   Lever("X", "LICENSE", "INH:NOPE", None)):
+            with self.assertRaises(ValueError, msg=str(lv)):
+                engine.run_scenario(self.data, [lv], base=self.base)
+
+    def test_sample_s4(self) -> None:
+        r = engine.run_named(self.data, "S4", self.base)
+        self.assertEqual(r.kpi["unmet_units"], 0)
+
+
 class OutputTest(unittest.TestCase):
     def test_cli_and_report(self) -> None:
         tmp = Path(tempfile.mkdtemp())
@@ -277,7 +337,7 @@ class OutputTest(unittest.TestCase):
                 cli.main(["validate", "--data", str(SAMPLE), "--expected", str(SAMPLE / "expected_base.csv")]), 0
             )
         page = (tmp / "r.html").read_text(encoding="utf-8")
-        for sid in ("S1", "S2", "S3"):
+        for sid in ("S1", "S2", "S3", "S4"):
             self.assertIn(f"id='{sid}'", page)
         self.assertTrue((tmp / "out" / "S2" / "dp_batches.csv").exists())
 

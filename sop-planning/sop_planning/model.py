@@ -22,6 +22,8 @@ class Calendar:
 
     def idx(self, label: str) -> int:
         y, m = (int(x) for x in label.strip().split("-"))
+        if not 1 <= m <= 12:
+            raise ValueError(f"없는 월입니다: {label}")
         return (y - self.start_y) * 12 + (m - self.start_m) + 1
 
     def label(self, i: int) -> str:

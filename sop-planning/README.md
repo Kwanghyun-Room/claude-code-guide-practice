@@ -19,7 +19,7 @@ python3 -m sop_planning validate --data data/sample --expected data/sample/expec
 python3 -m sop_planning run      --data data/sample --out out       # KPI 비교표 + 이벤트 + 결과 CSV
 python3 -m sop_planning report   --data data/sample --out out/report.html   # HTML 비교 보고서
 python3 -m sop_planning assumptions --data data/sample          # 가정 목록과 현업 확인 상태 (--init: 기본 파일 만들기)
-python3 -m sop_planning serve    --data data/sample                 # 로컬 웹 화면 (기준정보·제약)
+python3 -m sop_planning serve    --data data/sample                 # 로컬 웹 화면 (기준정보·제약, 시나리오)
 python3 -m unittest discover -s tests                                # 테스트
 ```
 
@@ -29,13 +29,25 @@ python3 -m unittest discover -s tests                                # 테스트
 
 `serve`는 이 PC에서만 열리는 웹 화면을 띄운다(`http://127.0.0.1:8765/`, `--port`로 변경, `--no-browser`면 브라우저를 열지 않음). 외부 라이브러리와 인터넷 연결 없이 동작하고, 계산은 CLI와 같은 엔진을 쓴다.
 
-지금은 **기준정보·제약** 화면만 있다. 읽기 전용이며, CSV를 고친 뒤 **다시 읽기**를 누르면 반영된다.
+화면은 **기준정보·제약**과 **시나리오** 두 탭이다. CSV를 고친 뒤 **다시 읽기**를 누르면 반영된다.
+
+**기준정보·제약** (읽기 전용)
 
 - DP 생산능력: Site × 월의 Base 계획 배치 / 월 슬롯. Lock 구간, 공급이 기간 밖인 달, 판매계획이 늘 때 추가로 쓸 수 있는 빈 슬롯을 표시한다
 - 허가: Site × UDP SKU 허가와 Base 배치 수, SKU별 추가 가능 슬롯(허가 Site의 빈 슬롯 합계). 허가 없는 Site에 Base 배치가 있으면 빨갛게 표시한다
 - DS 라인 능력, 제품·Site 기준값, L1 검증 결과
+- 허가 표의 `–` 칸이나 DP 생산능력의 추가 가능 숫자를 누르면, 그 조건(허가 취득, 슬롯 증설)을 넣은 채로 시나리오 탭이 열린다
 
-기준정보를 화면에서 고치지 않는 이유: 원본은 현업 파일이고, 여기서 고치면 Base가 현업 계획과 달라져 L2 검증이 깨진다. 슬롯 증설이나 허가 추가처럼 바꿔 보고 싶은 기준정보는 다음 단계의 시나리오 조건으로 다룬다.
+**시나리오**
+
+- 왼쪽에서 조건을 고른다: 판매계획 증감, DS 품질 미승인, 슬롯 증설, 허가 취득. `levers.csv`의 시나리오를 불러와 고쳐 써도 된다
+- 오른쪽에 Base 대비 결과가 나온다: KPI, SKU×월 미충족, DS 재고 추이, 바뀐 배치, 이벤트 로그, 이 조건에 걸리는 현업 미확인 가정
+- 주소 끝에 `#scenario=S4`처럼 붙이면 그 시나리오를 바로 연다
+- 화면에서 만든 조합은 아직 저장되지 않는다. 남기려면 `levers.csv`에 행을 추가한다
+
+기준정보를 화면에서 고치지 않는 이유: 원본은 현업 파일이고, 여기서 고치면 Base가 현업 계획과 달라져 L2 검증이 깨진다. 슬롯 증설이나 허가 취득처럼 바꿔 보고 싶은 기준정보는 시나리오 조건으로 다룬다.
+
+서버는 127.0.0.1에만 열리고, Host 헤더가 127.0.0.1·localhost가 아닌 요청과 JSON이 아닌 POST는 거절한다. 다른 웹사이트가 사용자 브라우저를 통해 이 서버를 부르지 못하게 하려는 것이다.
 
 ## 입력 (CSV 폴더 하나)
 
@@ -53,7 +65,7 @@ python3 -m unittest discover -s tests                                # 테스트
 | `planned_ds_batches.csv` | batch_id, product_id, line_id, start_month, approve_month, kg | **현업 확정 DS 계획.** approve_month와 kg는 비워 둘 수 있다 |
 | `site_licenses.csv` | site_id, product_id, region | 선택. Site가 생산 허가를 가진 제품 × 권역. `*`는 전체. 파일이 없으면 모든 Site가 모든 권역 허가를 가진 것으로 본다(A12) |
 | `scenarios.csv` | scenario_id, name, description, ds_replan(Y/N) | 선택 |
-| `levers.csv` | scenario_id, lever_type, target, from_month, to_month, value | DEMAND의 target은 `*`, 권역, 제품, SKU 중 하나. DS_REJECT의 target은 DS batch_id |
+| `levers.csv` | scenario_id, lever_type, target, from_month, to_month, value | DEMAND의 target은 `*`, 권역, 제품, SKU 중 하나. DS_REJECT의 target은 DS batch_id. CAPACITY(슬롯 증설)의 target은 site_id, value는 늘릴 월 슬롯 수. LICENSE(허가 취득)의 target은 `Site:SKU`, from_month는 허가가 적용되는 생산월 |
 | `assumptions.csv` | id, name, value, status, key, applies, note | 선택. 가정 목록과 계산 옵션(아래). 없으면 내부 기본값을 쓰고 모두 '제안' 상태로 본다 |
 
 L2 검증용 `expected_base.csv`의 열은 item_type, item_id, month, end이고, 선택으로 cover_months를 더 넣을 수 있다. 현업 Excel의 월말 재고를 이 형식으로 옮긴다.
@@ -83,6 +95,7 @@ PoC팀이 기본값을 정해 계산을 진행하고, 현업은 확인만 한다
 - **안전재고:** 기준월 다음 3개월(A07) 평균 판매계획(DS는 평균 투입량) × 안전재고 개월.
 - **DP 추가 배정 목표:** 늘어난 판매계획 기준의 안전재고. Base가 이미 그 달에 안전재고 아래였다면 Base 수준까지만 채운다. 그래서 Base의 문제가 시나리오 효과에 섞이지 않는다.
 - **허가:** 판매계획이 늘어 DP를 추가할 때 `site_licenses.csv`에 허가가 있는 Site에만 넣는다(A12). 허가 Site에 빈 슬롯이 없으면 그 SKU는 미충족으로 남고, 이벤트에 허가 Site 목록이 나온다. Base 계획에 허가 없는 Site 배치가 있거나 허가 Site가 하나도 없는 SKU가 있으면 L1이 경고한다.
+- **기준정보 변경 조건:** CAPACITY와 LICENSE는 판매계획이 늘어 DP를 추가 배정할 때만 쓰인다. 그래서 판매계획 증가 조건과 함께 써야 효과가 있다. 슬롯 감소나 허가 취소는 이미 잡힌 Base 배치를 옮겨야 해서 아직 지원하지 않는다.
 - **Lock:** 계획 시작부터 `lock_months` 개월 동안은 DP를 추가 배정하지 않는다. DS 부족 때문에 어쩔 수 없이 Lock 구간 배치를 취소하면 "Lock 구간"으로 표시한다(용역비 확인용).
 - **알게 되는 시점:** QA 미승인은 기본으로 승인 예정월에 알게 된다고 가정한다(A10). 그보다 앞선 DS 추가 착수나, 그 전에 이미 DS를 투입한 DP 배치의 취소는 하지 않는다. 시나리오가 추가한 배치도 같다.
 - **DP 취소 순서:** 시나리오 추가분 → Lock 밖(A16) → 뒤 등급(A09) → 부족한 달에 가까운 배치.
@@ -92,13 +105,13 @@ PoC팀이 기본값을 정해 계산을 진행하고, 현업은 확인만 한다
 
 `data/sample`은 `tools/make_sample.py`로 만든 가상 데이터다. 이전 What-if 미니 데모와 같은 구성(제품 PA·PB, 권역 US·EU·ROW, Site CMO-A·CMO-B·INH, DS 라인 1개, 2027년 12개월)이다. `expected_base.csv`는 엔진의 Base 결과를 현업 값인 것처럼 저장한 연습용 파일이다.
 
-| | Base | S1 판매계획 증가 | S2 DS 품질 미승인 | S3 동시 |
-|---|---|---|---|---|
-| 충족률 | 100% | 98.2% | 95.5% | 91.7% |
-| DP 추가 / 취소 | 0 / 0 | 4 / 0 | 0 / 6 | 3 / 8 |
-| DS 추가 착수 | 0 | 0 | 0 | 1 |
+| | Base | S1 판매계획 증가 | S2 DS 품질 미승인 | S3 동시 | S4 증가 + INH 허가 취득 |
+|---|---|---|---|---|---|
+| 충족률 | 100% | 98.2% | 95.5% | 91.7% | 100% |
+| DP 추가 / 취소 | 0 / 0 | 4 / 0 | 0 / 6 | 3 / 8 | 8 / 0 |
+| DS 추가 착수 | 0 | 0 | 0 | 1 | 1 |
 
-샘플의 `site_licenses.csv`에서 INH는 PB의 US·ROW 허가가 없다. 그래서 S1에서 PA-US 증가분은 INH에 추가해 흡수하지만, PB-US는 허가 Site(CMO-A, CMO-B) 슬롯이 이미 차 있어 13,000 unit이 미충족으로 남는다. 허가 파일을 빼면 S1은 8배치를 추가해 전량 충족한다.
+샘플의 `site_licenses.csv`에서 INH는 PB의 US·ROW 허가가 없다. 그래서 S1에서 PA-US 증가분은 INH에 추가해 흡수하지만, PB-US는 허가 Site(CMO-A, CMO-B) 슬롯이 이미 차 있어 13,000 unit이 미충족으로 남는다. 허가 파일을 빼거나, S4처럼 INH가 2027-04부터 PB-US 허가를 받는다고 하면 8배치를 추가해 전량 충족한다.
 
 S2에서는 4월에 미승인을 알아도, DS 리드타임이 3개월이라 5~6월 부족을 DS 추가 착수로 막지 못한다.
 
@@ -111,8 +124,8 @@ S2에서는 4월에 미승인을 알아도, DS 리드타임이 3개월이라 5~6
 
 ## 아직 없는 것
 
-- 웹 화면의 시나리오 편집·비교, 가정 관리 탭 (다음 단계)
-- 기준정보 변경 시나리오(슬롯 증설, 허가 추가·지연)
+- 웹 화면의 가정 관리 탭, 화면에서 만든 시나리오 저장·여러 시나리오 나란히 비교 (다음 단계)
+- 슬롯 감소, 허가 취소·지연처럼 Base 배치를 옮겨야 하는 기준정보 변경
 - 계획 생성형(A안, L3 검증). Base DP·DS 계획을 엔진이 직접 짜는 기능
 - 취소된 DP 배치를 다른 달이나 다른 Site로 다시 배정하는 기능
 - CMO별 Binding·Semi-binding 구분, 약정 물량, 용역비 손익

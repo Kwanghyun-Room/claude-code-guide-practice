@@ -3,7 +3,8 @@
 Base = 현업이 확정한 DP·DS 계획을 그대로 수불만 계산한다.
 시나리오 = Base 계획을 고정한 채, 이벤트가 영향을 주는 부분만 바꾼다.
 
-  1. 판매계획 조정(DEMAND)과 DS QA 미승인(DS_REJECT) 반영
+  1. 판매계획 조정(DEMAND)과 DS QA 미승인(DS_REJECT) 반영. 기준정보 변경(CAPACITY 슬롯 증설,
+     LICENSE 허가 취득)은 2의 추가 배정에만 쓰인다 → 판매계획 증가와 함께 써야 효과가 있다
   2. 판매계획이 늘어난 SKU만 DP 배치를 추가 배정 (허가 Site, Lock 구간 밖, 빈 슬롯, priority 순)
   3. DS가 Base보다 더 모자라면
        - ds_replan이면 DS 라인 빈 슬롯에 DS 배치를 추가 착수
@@ -16,7 +17,7 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .model import DPBatch, DSBatch, Lever, PlanData, Scenario
 
@@ -210,6 +211,8 @@ def _add_dp_for_demand(
     base: Result,
     changed: List[str],
     events: List[Event],
+    extra_slots: Optional[Dict[Tuple[str, int], int]] = None,
+    extra_lic: Optional[Dict[Tuple[str, str], int]] = None,
 ) -> None:
     """판매계획이 바뀐 SKU만, Base보다 나빠진 만큼 DP 배치를 추가한다.
 
@@ -217,6 +220,15 @@ def _add_dp_for_demand(
     이미 안전재고 아래였다면 Base 수준까지만 메운다 → 차이에 Base의 문제가 섞이지 않는다.
     """
     cal = data.cal
+    extra_slots = extra_slots or {}
+    extra_lic = extra_lic or {}  # (site, sku) → 이 생산월부터 허가
+
+    def lic_from(site_id: str, sku_id: str) -> Optional[int]:
+        """이 Site에서 이 SKU를 생산할 수 있는 첫 생산월. 없으면 None."""
+        if data.licensed(site_id, sku_id):
+            return 1
+        return extra_lic.get((site_id, sku_id))
+
     used = _site_used(dp)
     sites = sorted(data.sites.values(), key=lambda s: (s.priority, s.site_id))
     seq = 0
@@ -226,7 +238,7 @@ def _add_dp_for_demand(
         for sku_id in order:
             sku = data.skus[sku_id]
             p = data.products[sku.product_id]
-            ok_sites = [s for s in sites if data.licensed(s.site_id, sku_id)]  # A12
+            ok_sites = [s for s in sites if lic_from(s.site_id, sku_id) is not None]  # A12
             while True:
                 row = sku_ledger(data, demand, dp, only=[sku_id])[m - 1]
                 b_row = base.sku_row(sku_id, m)
@@ -243,7 +255,9 @@ def _add_dp_for_demand(
                         prod = supply - s.dp_lt
                         if prod < 1 or prod <= s.lock_months:
                             continue
-                        if used.get((s.site_id, prod), 0) >= s.slots:
+                        if prod < (lic_from(s.site_id, sku_id) or 1):  # 허가 취득 전
+                            continue
+                        if used.get((s.site_id, prod), 0) >= s.slots + extra_slots.get((s.site_id, prod), 0):
                             continue
                         placed = (s, prod, supply)
                         break
@@ -253,6 +267,11 @@ def _add_dp_for_demand(
                     blocked.setdefault(sku_id, []).append(m)
                     break
                 s, prod, supply = placed
+                tags = []
+                if used.get((s.site_id, prod), 0) >= s.slots:
+                    tags.append("증설 슬롯")
+                if not data.licensed(s.site_id, sku_id):
+                    tags.append("신규 허가")
                 seq += 1
                 used[(s.site_id, prod)] = used.get((s.site_id, prod), 0) + 1
                 b = DPBatch(
@@ -265,7 +284,7 @@ def _add_dp_for_demand(
                     ds_month=prod - s.ds_transfer_lt,
                     ds_kg=p.ds_kg_per_dp_batch,
                     status="added",
-                    note="판매계획 증가분",
+                    note="판매계획 증가분" + "".join(f" · {t}" for t in tags),
                 )
                 dp.append(b)
                 events.append(
@@ -273,15 +292,19 @@ def _add_dp_for_demand(
                         prod,
                         "dp_add",
                         f"{cal.label(prod)} {s.site_id} {sku_id} DP 추가 생산 "
-                        f"({cal.label(supply)} 공급)",
+                        f"({cal.label(supply)} 공급)" + "".join(f" · {t}" for t in tags),
                     )
                 )
     for sku_id, months in blocked.items():  # SKU마다 한 줄
-        ok = [x.site_id for x in sites if data.licensed(x.site_id, sku_id)]
+        ok = [x.site_id for x in sites if lic_from(x.site_id, sku_id) is not None]
+        names = [
+            sid if (lic_from(sid, sku_id) or 1) <= 1 else f"{sid}({cal.label(lic_from(sid, sku_id) or 1)} 생산분부터)"
+            for sid in ok
+        ]
         if not ok:
             why = "허가된 DP Site 없음"
-        elif data.licenses is not None:
-            why = f"허가 Site({', '.join(ok)})에 Lock 밖 빈 슬롯 없음"
+        elif data.licenses is not None or extra_lic:
+            why = f"허가 Site({', '.join(names)})에 Lock 밖 빈 슬롯 없음"
         else:
             why = "Lock 밖 빈 슬롯 없음"
         span = cal.label(months[0]) + (f"~{cal.label(months[-1])}" if len(months) > 1 else "")
@@ -451,6 +474,8 @@ def run_scenario(
     dp = copy.deepcopy(data.dp_batches)
     ds = copy.deepcopy(data.ds_batches)
 
+    extra_slots: Dict[Tuple[str, int], int] = {}
+    extra_lic: Dict[Tuple[str, str], int] = {}
     for lv in levers:
         if lv.lever_type == "DS_REJECT":
             hit = [d for d in ds if d.batch_id == lv.target]
@@ -466,6 +491,21 @@ def run_scenario(
                         f"({d.product_id} {d.kg:g}kg) QA 미승인 → DS 재고 제외",
                     )
                 )
+        elif lv.lever_type == "CAPACITY":
+            site = data.sites.get(lv.target)
+            if site is None:
+                raise ValueError(f"CAPACITY 대상 Site {lv.target}가 dp_sites.csv에 없습니다")
+            n = lv.value or 0
+            if n < 1 or n != int(n):
+                raise ValueError(f"CAPACITY 증설 슬롯은 1 이상의 정수여야 합니다 ({lv.value})")
+            for m in range(max(lv.from_month or 1, 1), min(lv.to_month or data.cal.months, data.cal.months) + 1):
+                extra_slots[(site.site_id, m)] = extra_slots.get((site.site_id, m), 0) + int(n)
+        elif lv.lever_type == "LICENSE":
+            sid, _, sku_id = lv.target.partition(":")
+            if sid not in data.sites or sku_id not in data.skus:
+                raise ValueError(f"LICENSE 대상은 'Site:SKU' 형식이어야 합니다 ({lv.target})")
+            m = max(lv.from_month or 1, 1)
+            extra_lic[(sid, sku_id)] = min(m, extra_lic.get((sid, sku_id), m))
         elif lv.lever_type != "DEMAND":
             raise ValueError(f"알 수 없는 lever_type: {lv.lever_type}")
 
@@ -478,7 +518,7 @@ def run_scenario(
         )
     ]
     if changed:
-        _add_dp_for_demand(data, demand, dp, base, changed, events)
+        _add_dp_for_demand(data, demand, dp, base, changed, events, extra_slots, extra_lic)
     known: Dict[str, int] = {}
     for d in ds:
         if d.status == "rejected":  # 승인 예정월 − qa_known_months_before에 알게 된다
