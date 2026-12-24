@@ -1,6 +1,6 @@
-"""기본정보 작업본 (SQLite) — 역할별로 고치고, 모든 변경을 기록한다.
+"""기본정보·계획 작업본 (SQLite) — 역할별로 고치고, 모든 변경을 기록한다.
 
-- 확정본: 입력 폴더의 CSV (현업 확정 기준정보). L2 검증과 CLI는 이것을 쓴다
+- 확정본: 입력 폴더의 CSV (현업 확정 기준정보·계획). L2 검증과 CLI는 이것을 쓴다
 - 작업본: 입력 폴더의 sop.db. 첫 변경 때 CSV에서 가져와 만든다. 그 전에는 작업본 = 확정본
 - 항목(열)마다 주인 역할이 있다. 주인이 아니면 바꿀 수 없다 (예: 제품의 DP 배치 크기는 DP 담당)
 - 저장 전에 check(rows)로 엔진을 돌려 보고, 새 오류가 생기면 저장하지 않는다
@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
 import sqlite3
 from contextlib import closing
@@ -36,7 +37,7 @@ class WorkspaceError(ValueError):
 class Field:
     name: str
     label: str
-    kind: str = "text"  # id / int / float / choice / ref / text
+    kind: str = "text"  # id / int / float / choice / ref / month / text
     owner: str = ""  # 이 열을 바꿀 수 있는 역할 (키 열은 비움)
     unit: str = ""
     min: Optional[float] = None
@@ -45,6 +46,7 @@ class Field:
     ref: str = ""  # kind=ref: 참조하는 엔티티
     wildcard: bool = False  # '*' (전체) 허용
     help: str = ""
+    optional: bool = False  # 비워 두면 기준정보로 채운다 (loader 참고)
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,7 @@ class Entity:
     key: Tuple[str, ...]
     fields: Tuple[Field, ...]
     help: str = ""
+    group: str = "master"  # master = 기본정보 탭, plan = 계획 탭
 
     @property
     def columns(self) -> List[str]:
@@ -104,9 +107,32 @@ ENTITIES: Dict[str, Entity] = {
             Field("prod_lt", "생산 리드타임", "int", "DS", "개월", 0),
             Field("qa_lt", "QA 리드타임", "int", "DS", "개월", 0),
         )),
+        Entity("demand", "판매계획", "SUPPLY", ("sku_id", "month"), (
+            Field("sku_id", "SKU", "ref", ref="skus"),
+            Field("month", "월", "month"),
+            Field("qty", "수량", "int", "SUPPLY", "unit", 0),
+        ), "UDP SKU × 월. 구분자 치환까지 끝난 값", group="plan"),
+        Entity("planned_dp", "DP 생산계획", "DP", ("batch_id",), (
+            Field("batch_id", "배치", "id"),
+            Field("sku_id", "SKU", "ref", "DP", ref="skus"),
+            Field("site_id", "Site", "ref", "DP", ref="dp_sites"),
+            Field("prod_month", "생산월", "month", "DP"),
+            Field("supply_month", "공급월", "month", "DP", optional=True, help="비우면 생산월 + DP 리드타임"),
+            Field("units", "수량", "int", "DP", "unit", 1, optional=True, help="비우면 제품의 DP 배치 크기"),
+            Field("ds_kg", "DS 투입", "float", "DP", "kg", 0, optional=True, help="비우면 제품 기준 × 수량"),
+        ), group="plan"),
+        Entity("planned_ds", "DS 생산계획", "DS", ("batch_id",), (
+            Field("batch_id", "배치", "id"),
+            Field("product_id", "제품", "ref", "DS", ref="products"),
+            Field("line_id", "라인", "ref", "DS", ref="ds_lines"),
+            Field("start_month", "착수월", "month", "DS"),
+            Field("approve_month", "승인월", "month", "DS", optional=True, help="비우면 착수월 + 라인 리드타임"),
+            Field("kg", "수량", "float", "DS", "kg", 0, True, optional=True, help="비우면 제품의 DS 배치 크기"),
+        ), group="plan"),
     ]
 }
-ORDER = ["products", "skus", "site_licenses", "dp_sites", "ds_lines"]
+ORDER = ["products", "skus", "site_licenses", "dp_sites", "ds_lines", "demand", "planned_dp", "planned_ds"]
+MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 
 
 # ---------------------------------------------------------------- 값 다루기
@@ -115,6 +141,12 @@ def _canon(f: Field, raw: object) -> str:
     """입력값을 검사하고 저장할 문자열로 바꾼다."""
     v = str(raw if raw is not None else "").strip()
     if f.wildcard and v == "*":
+        return v
+    if f.optional and v == "":
+        return v
+    if f.kind == "month":
+        if not MONTH_RE.fullmatch(v):
+            raise WorkspaceError(f"{f.label}: YYYY-MM 형식으로 쓰세요 ('{v}')")
         return v
     if f.kind in ("id", "ref"):
         if not ID_RE.fullmatch(v):
@@ -185,26 +217,45 @@ def _connect(folder: str | Path) -> sqlite3.Connection:
     return conn
 
 
-def _create(conn: sqlite3.Connection, folder: Path) -> None:
-    conn.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT)")
+def _schema(conn: sqlite3.Connection, folder: Path) -> None:
+    """없는 표를 만든다. 새로 생긴 기본정보·계획 표는 CSV에서 채운다 (예전 작업본에 계획 표가 붙는 경우)."""
+    conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     conn.execute(
-        "CREATE TABLE change_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, role TEXT, action TEXT,"
+        "CREATE TABLE IF NOT EXISTS change_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, role TEXT, action TEXT,"
         " entity TEXT, item TEXT, field TEXT, old TEXT, new TEXT, reason TEXT)"
     )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT, updated TEXT,"
+        " role TEXT, kind TEXT, sig TEXT, status TEXT, title TEXT, detail TEXT, proposal TEXT,"
+        " resolved TEXT, resolved_by TEXT, note TEXT)"
+    )
+    conn.execute("CREATE TABLE IF NOT EXISTS acks (role TEXT, log_id INTEGER, ts TEXT, PRIMARY KEY (role, log_id))")
+    have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for e in ENTITIES.values():
+        if e.name in have:
+            continue
         cols = ", ".join(f'"{c}" TEXT NOT NULL' for c in e.columns)
         conn.execute(f'CREATE TABLE "{e.name}" (k TEXT PRIMARY KEY, {cols})')
-    _import(conn, folder)
+        _import_entity(conn, folder, e)
+    if conn.execute("SELECT 1 FROM meta WHERE k='licenses'").fetchone() is None:
+        _import_meta(conn, folder)
+
+
+def _import_entity(conn: sqlite3.Connection, folder: Path, e: Entity) -> None:
+    conn.execute(f'DELETE FROM "{e.name}"')
+    for r in csv_rows(folder, e.name) or []:
+        vals = [r.get(c, "") for c in e.columns]
+        conn.execute(f'INSERT OR REPLACE INTO "{e.name}" VALUES (?, {", ".join("?" * len(vals))})',
+                     [e.key_of(r), *vals])
 
 
 def _import(conn: sqlite3.Connection, folder: Path) -> None:
     for e in ENTITIES.values():
-        conn.execute(f'DELETE FROM "{e.name}"')
-        rows = csv_rows(folder, e.name) or []
-        for r in rows:
-            vals = [r.get(c, "") for c in e.columns]
-            conn.execute(f'INSERT OR REPLACE INTO "{e.name}" VALUES (?, {", ".join("?" * len(vals))})',
-                         [e.key_of(r), *vals])
+        _import_entity(conn, folder, e)
+    _import_meta(conn, folder)
+
+
+def _import_meta(conn: sqlite3.Connection, folder: Path) -> None:
     licenses = csv_rows(folder, "site_licenses") is not None
     conn.execute("INSERT OR REPLACE INTO meta VALUES ('licenses', ?)", ("1" if licenses else "0",))
     conn.execute("INSERT OR REPLACE INTO meta VALUES ('imported_at', ?)", (_now(),))
@@ -213,17 +264,22 @@ def _import(conn: sqlite3.Connection, folder: Path) -> None:
 def _ensure(folder: Path) -> sqlite3.Connection:
     new = not exists(folder)
     conn = _connect(folder)
-    if new:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            _create(conn, folder)
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.execute("ROLLBACK")
-            conn.close()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _schema(conn, folder)
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        conn.close()
+        if new:
             db_path(folder).unlink(missing_ok=True)
-            raise
+        raise
     return conn
+
+
+def _open(folder: str | Path) -> sqlite3.Connection:
+    """있는 작업본을 연다 (예전 형식이면 표를 보탠다)."""
+    return _ensure(Path(folder))
 
 
 def _table(conn: sqlite3.Connection, e: Entity) -> List[Dict[str, str]]:
@@ -241,7 +297,7 @@ def rows(folder: str | Path) -> Optional[Dict[str, List[Dict[str, str]]]]:
     """작업본의 기본정보 행 (loader.load의 master로 넘긴다). 작업본이 없으면 None = CSV 그대로."""
     if not exists(folder):
         return None
-    with closing(_connect(folder)) as conn:
+    with closing(_open(folder)) as conn:
         return _all(conn)
 
 
@@ -462,7 +518,7 @@ def reset(folder: str | Path, role: str, reason: str = "") -> None:
         raise WorkspaceError("작업본 초기화는 공급기획이 합니다")
     if not exists(folder):
         raise WorkspaceError("작업본이 아직 없습니다 (확정본과 같음)")
-    with closing(_connect(folder)) as conn:
+    with closing(_open(folder)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             _import(conn, Path(folder))
@@ -477,10 +533,10 @@ def spec() -> List[Dict[str, object]]:
     """화면이 표를 그리는 데 쓰는 정의."""
     return [
         {"name": e.name, "label": e.label, "owner": e.owner, "owner_label": ROLES[e.owner], "key": list(e.key),
-         "help": e.help, "row_affects": affects(e.name)[0],
+         "help": e.help, "row_affects": affects(e.name)[0], "group": e.group,
          "fields": [{"name": f.name, "label": f.label, "kind": f.kind, "owner": f.owner, "unit": f.unit,
                      "min": f.min, "choices": list(f.choices), "ref": f.ref, "wildcard": f.wildcard, "help": f.help,
-                     "affects": affects(e.name, f.name)[0], "affects_roles": [ROLES[r] for r in affects(e.name, f.name)[1]]}
+                     "optional": f.optional, "affects": affects(e.name, f.name)[0], "affects_roles": [ROLES[r] for r in affects(e.name, f.name)[1]]}
                     for f in e.fields]}
         for e in (ENTITIES[n] for n in ORDER)
     ]
@@ -511,6 +567,9 @@ AFFECTS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "ds_lines.slots": ("회복 착수 가능 슬롯", ("DP", "SUPPLY")),
     "ds_lines.prod_lt": ("DS 승인월 → DS 재고 시점, 회복 리드타임", ("DP", "SUPPLY")),
     "ds_lines.qa_lt": ("DS 승인월 → DS 재고 시점, 회복 리드타임", ("DP", "SUPPLY")),
+    "demand.*": ("판매계획 → SKU 소요, DP 추가 생산", ("DP",)),
+    "planned_dp.*": ("DP 생산 → SKU 공급, DS 소요", ("SUPPLY", "DS")),
+    "planned_ds.*": ("DS 공급 → DS 재고, DP 투입 가능량", ("DP", "SUPPLY")),
 }
 
 
@@ -536,3 +595,114 @@ def describe(entry: Dict[str, str]) -> str:
     if act == "add":
         return f"{e.label} {item} 추가"
     return f"{e.label} {item} 삭제"
+
+
+# ---------------------------------------------------------------- 할 일 (연동 제안) · 알림 확인
+
+TASK_STATUS = {"open": "열림", "approved": "승인", "modified": "수정 후 승인", "rejected": "반려", "resolved": "자동 해소",
+               "noted": "확인함"}
+
+
+def tasks(folder: str | Path, role: Optional[str] = None, open_only: bool = False, limit: int = 200) -> List[Dict[str, object]]:
+    if not exists(folder):
+        return []
+    q = "SELECT * FROM tasks WHERE 1=1" + (" AND role=?" if role else "") + (" AND status='open'" if open_only else "")
+    q += " ORDER BY (status='open') DESC, id DESC LIMIT ?"
+    with closing(_open(folder)) as conn:
+        out = []
+        for r in conn.execute(q, ([role] if role else []) + [limit]):
+            d = dict(r)
+            d["proposal"] = json.loads(d["proposal"]) if d["proposal"] else None
+            d["status_label"] = TASK_STATUS.get(d["status"], d["status"])
+            d["role_label"] = ROLES.get(d["role"], d["role"])
+            out.append(d)
+        return out
+
+
+def task(folder: str | Path, task_id: int) -> Dict[str, object]:
+    for t in tasks(folder, limit=100000):
+        if t["id"] == task_id:
+            return t
+    raise WorkspaceError(f"할 일 #{task_id}가 없습니다")
+
+
+def sync_tasks(folder: str | Path, proposals: Sequence[Dict[str, object]]) -> Dict[str, int]:
+    """새 제안은 할 일로 열고, 더는 필요 없는 열린 할 일은 '자동 해소'로 닫는다.
+
+    반려된 제안은 같은 내용(sig)으로 다시 열지 않는다. 반환: 역할별 새로 열린 수.
+    """
+    if not exists(folder):
+        return {}
+    ts = _now()
+    new: Dict[str, int] = {}
+    with closing(_open(folder)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            latest = {}
+            for r in conn.execute("SELECT id, sig, status FROM tasks ORDER BY id"):
+                latest[r["sig"]] = (r["id"], r["status"])
+            wanted = set()
+            for pr in proposals:
+                sig = str(pr["sig"])
+                wanted.add(sig)
+                cur = latest.get(sig)
+                body = (str(pr["title"]), str(pr.get("detail", "")),
+                        json.dumps(pr["proposal"], ensure_ascii=False) if pr.get("proposal") else "")
+                if cur and cur[1] == "open":
+                    conn.execute("UPDATE tasks SET title=?, detail=?, proposal=?, updated=? WHERE id=?", (*body, ts, cur[0]))
+                elif cur and cur[1] in ("rejected", "noted"):
+                    continue  # 반려했거나 확인한 내용은 다시 들이밀지 않는다
+                else:
+                    conn.execute("INSERT INTO tasks (created, updated, role, kind, sig, status, title, detail, proposal)"
+                                 " VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)", (ts, ts, pr["role"], pr["kind"], sig, *body))
+                    new[str(pr["role"])] = new.get(str(pr["role"]), 0) + 1
+            for sig, (tid, status) in latest.items():
+                if status == "open" and sig not in wanted and not sig.startswith("esc|"):
+                    conn.execute("UPDATE tasks SET status='resolved', resolved=?, note=? WHERE id=?",
+                                 (ts, "계획이 바뀌어 더 이상 필요 없음", tid))
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    return new
+
+
+def close_task(folder: str | Path, task_id: int, status: str, by: str, note: str = "") -> None:
+    with closing(_open(folder)) as conn:
+        n = conn.execute("UPDATE tasks SET status=?, resolved=?, resolved_by=?, note=? WHERE id=? AND status='open'",
+                         (status, _now(), by, note, task_id)).rowcount
+    if not n:
+        raise WorkspaceError(f"할 일 #{task_id}는 이미 처리되었습니다")
+
+
+def open_task(folder: str | Path, role: str, kind: str, sig: str, title: str, detail: str) -> int:
+    """사람이 만드는 할 일 (반려 → 공급기획 조정 요청)."""
+    ts = _now()
+    with closing(_open(folder)) as conn:
+        cur = conn.execute("INSERT INTO tasks (created, updated, role, kind, sig, status, title, detail, proposal)"
+                           " VALUES (?, ?, ?, ?, ?, 'open', ?, ?, '')", (ts, ts, role, kind, sig, title, detail))
+        return int(cur.lastrowid)
+
+
+def ack(folder: str | Path, role: str, log_ids: Sequence[int]) -> None:
+    if role not in ROLES:
+        raise WorkspaceError("역할을 고르세요")
+    with closing(_open(folder)) as conn:
+        for i in log_ids:
+            conn.execute("INSERT OR IGNORE INTO acks VALUES (?, ?, ?)", (role, int(i), _now()))
+
+
+def acked(folder: str | Path, role: str) -> set:
+    if not exists(folder):
+        return set()
+    with closing(_open(folder)) as conn:
+        return {r[0] for r in conn.execute("SELECT log_id FROM acks WHERE role=?", (role,))}
+
+
+def next_batch_id(folder: str | Path, entity: str, prefix: str) -> str:
+    """작업본에서 아직 안 쓴 배치 ID (예: DP-W001)."""
+    used = {r[ENTITIES[entity].key[0]] for r in (rows(folder) or {}).get(entity, [])}
+    n = 1
+    while f"{prefix}{n:03d}" in used:
+        n += 1
+    return f"{prefix}{n:03d}"

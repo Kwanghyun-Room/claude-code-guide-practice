@@ -176,6 +176,29 @@ table.md button.x{border:0;background:none;color:var(--bad);cursor:pointer;font-
 .mdbar{position:sticky;bottom:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;box-shadow:0 -4px 12px rgba(0,0,0,.06);margin:0 0 18px}
 .mdbar input{flex:1;min-width:220px;font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px}
 .mdbar .btn.primary{width:auto;padding:6px 18px}
+table.pv input{min-width:64px;text-align:right}
+table.pv td.tot{color:var(--sub);text-align:right}
+.filter{font:inherit;font-size:13px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;width:220px;margin:4px 0 8px}
+.badge{display:inline-block;background:var(--bad);color:#fff;border-radius:999px;font-size:11px;padding:0 6px;margin-left:5px;font-weight:600}
+.badge:empty{display:none}
+.tasks{display:flex;flex-direction:column;gap:12px}
+.task{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--sub);border-radius:8px;padding:12px 16px}
+.task.SUPPLY{border-left-color:var(--SUPPLY)}.task.DP{border-left-color:var(--DP)}.task.DS{border-left-color:var(--DS)}
+.task.closed{opacity:.7}
+.task h3{margin:0 0 4px;font-size:14px;color:var(--ink);font-weight:600}
+.task .meta{font-size:12px;color:var(--sub);margin:0 0 4px}
+.task .detail{margin:6px 0;font-size:13px}
+.task .prop{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0;padding:8px 10px;background:var(--mute);border-radius:6px}
+.task .prop label{font-size:11px;color:var(--sub);display:flex;flex-direction:column;gap:2px}
+.task .prop input{font:inherit;font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:5px;background:#fff;width:120px}
+.task .prop input.dirty{border-color:var(--warn);background:var(--warns)}
+.task .prop .ro{font-size:13px;font-weight:600;padding:3px 0;color:var(--ink)}
+.task .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.task .acts input{flex:1;min-width:220px;font:inherit;font-size:13px;padding:4px 8px;border:1px solid var(--line);border-radius:6px}
+.task .acts .btn.primary{width:auto;padding:5px 16px}
+.mini{border:1px solid var(--line);background:#fff;border-radius:5px;font-size:11px;padding:0 6px;cursor:pointer;margin-left:4px;color:var(--acc)}
+.mini:hover{background:var(--accs)}
+.chips{display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:13px;margin:6px 0 0}
 </style>
 </head>
 <body>
@@ -192,6 +215,8 @@ table.md button.x{border:0;background:none;color:var(--bad);cursor:pointer;font-
   </div>
   <nav class="tabs">
     <button class="on" data-tab="dashboard">대시보드</button>
+    <button data-tab="tasks">할 일<small class="badge" id="tk-badge"></small></button>
+    <button data-tab="plan">계획</button>
     <button data-tab="masterdata">기본정보</button>
     <button data-tab="master">제약 현황</button>
     <button data-tab="scenario">시나리오</button>
@@ -201,6 +226,8 @@ table.md button.x{border:0;background:none;color:var(--bad);cursor:pointer;font-
 </header>
 <main>
   <div id="pane-dashboard"><p class="placeholder">불러오는 중…</p></div>
+  <div id="pane-tasks" class="hidden"><p class="placeholder">불러오는 중…</p></div>
+  <div id="pane-plan" class="hidden"><p class="placeholder">불러오는 중…</p></div>
   <div id="pane-masterdata" class="hidden"><p class="placeholder">불러오는 중…</p></div>
   <div id="pane-master" class="hidden"><p class="placeholder">불러오는 중…</p></div>
   <div id="pane-scenario" class="hidden">
@@ -268,7 +295,7 @@ async function load(reload) {
     render(d);
     await loadOptions();
     const h = location.hash.slice(1);
-    if (["assumptions", "masterdata", "master", "dashboard"].includes(h)) showTab(h);
+    if (["assumptions", "masterdata", "plan", "tasks", "master", "dashboard"].includes(h)) showTab(h);
     else if (!/^#(scenario|compare)/.test(location.hash)) showTab("dashboard");
   } catch (e) {
     $("#pane-master").innerHTML = `<div class="err">입력 데이터를 읽지 못했습니다.\n${esc(e.message)}</div>`;
@@ -387,9 +414,12 @@ function showTab(name) {
   document.querySelectorAll(".tabs button[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
   $("#pane-dashboard").classList.toggle("hidden", name !== "dashboard");
   $("#pane-masterdata").classList.toggle("hidden", name !== "masterdata");
+  $("#pane-plan").classList.toggle("hidden", name !== "plan");
+  $("#pane-tasks").classList.toggle("hidden", name !== "tasks");
   $("#pane-master").classList.toggle("hidden", name !== "master");
   if (name === "dashboard" && !DASH) loadDashboard();
-  if (name === "masterdata" && !MD) loadMasterData();
+  if ((name === "masterdata" || name === "plan") && !MD) loadMasterData();
+  if (name === "tasks") loadTasks();
   $("#pane-scenario").classList.toggle("hidden", name !== "scenario");
   $("#pane-compare").classList.toggle("hidden", name !== "compare");
   $("#pane-assumptions").classList.toggle("hidden", name !== "assumptions");
@@ -873,12 +903,13 @@ let ROLE = sessionStorage.getItem("sop.role") || "";  // 창마다 따로 (한 P
 let lastSave = 0;
 $("#role").value = ROLE;
 $("#role").onchange = () => {
-  if (mdDirty() && !confirm("저장하지 않은 기본정보 변경이 있습니다. 역할을 바꾸면 버립니다. 바꿀까요?")) { $("#role").value = ROLE; return; }
+  if (mdDirty() && !confirm("저장하지 않은 기본정보·계획 변경이 있습니다. 역할을 바꾸면 버립니다. 바꿀까요?")) { $("#role").value = ROLE; return; }
   ROLE = $("#role").value;
   sessionStorage.setItem("sop.role", ROLE);
   mdClear();
   if (MD) renderMasterData();
   if (DASH) renderDashboard();
+  loadTasks();
 };
 const rtag = (role, label) => `<span class="rtag ${esc(role)}">${esc(label || ROLE_LABEL[role] || role)}</span>`;
 
@@ -908,7 +939,14 @@ async function onRemoteChange(ev) {
     const mine = ROLE && ev.affects.includes(ROLE_LABEL[ROLE]);
     toast(`<b>${esc(ev.role_label)}</b> · ${esc(ev.text)}${ev.affects.length ? `<small>영향: ${esc(ev.affects.join(", "))}${mine ? " — 내 계획을 확인하세요" : ""}</small>` : ""}`, mine);
   }
+  const n = ROLE && ev.tasks ? (ev.tasks[ROLE] || 0) : 0;
+  if (n) toast(`<b>새 할 일 ${n}건</b> · ${esc(ROLE_LABEL[ROLE])}<small>할 일 탭에서 승인·수정·반려하세요</small>`, true);
+  await refreshAll(self);
+}
+
+async function refreshAll(self) {
   try {
+    loadTasks();
     const m = await fetch("/api/master");
     if (m.ok) render(await m.json());
     await refreshOptions();
@@ -954,15 +992,17 @@ function renderDashboard() {
     ${card("SKU 안전재고 미달", `${k.sku_below_ss} SKU×월`, k.sku_below_ss ? "warn" : "")}
     ${card("DS 최저 재고", k.ds_min_cover === null ? "-" : `${k.ds_min_cover} 개월`, k.ds_negative_months ? "bad" : "", k.ds_negative_months ? `음수 ${k.ds_negative_months} 제품×월` : "")}
     ${card("L1 검증", k.errors ? `오류 ${k.errors}건` : `경고 ${k.warnings}건`, k.errors ? "bad" : k.warnings ? "warn" : "good")}
-    ${card("기본정보 작업본", d.workspace.diff ? `확정본과 ${d.workspace.diff}칸 다름` : "확정본과 같음", d.workspace.diff ? "warn" : "", d.workspace.diff ? "S&OP 합의 후 확정 반영" : "")}
+    ${card("작업본", d.workspace.diff ? `확정본과 ${d.workspace.diff}칸 다름` : "확정본과 같음", d.workspace.diff ? "warn" : "", d.workspace.diff ? "S&OP 합의 후 확정 반영" : "")}
+    ${card("연동 할 일", `${d.tasks.open}건`, d.tasks.open ? "warn" : "good", d.tasks.open ? "담당 승인 대기" : "")}
   </div>`;
   const roles = `<div class="roles">${d.roles.map(r => `<div class="rcard ${esc(r.role)}${r.role === ROLE ? " me" : ""}">
     <h3>${esc(r.label)}${r.role === ROLE ? " · 나" : ""}</h3>
-    <div class="nums"><span><b>${r.owned}</b>관리 항목</span><span><b class="${r.diff ? "warn" : ""}">${r.diff}</b>확정본과 다른 값</span>
-      <span><b class="${r.findings.length ? "warn" : ""}">${r.findings.length}</b>확인할 경고</span><span><b class="${r.inbound_count ? "warn" : ""}">${r.inbound_count}</b>다른 역할 변경 영향</span></div>
+    <div class="nums"><span><b class="${r.task_count ? "warn" : ""}">${r.task_count}</b>열린 할 일</span><span><b class="${r.diff ? "warn" : ""}">${r.diff}</b>확정본과 다른 값</span>
+      <span><b class="${r.findings.length ? "warn" : ""}">${r.findings.length}</b>확인할 경고</span><span><b class="${r.inbound_count ? "warn" : ""}">${r.inbound_count}</b>확인 안 한 변경</span></div>
+    ${r.tasks.length ? `<h4>열린 할 일 <button class="mini" data-gotasks="1">할 일 탭</button></h4><ul>${r.tasks.map(t => `<li>${esc(t.title)}</li>`).join("")}${r.task_count > r.tasks.length ? `<li>외 ${r.task_count - r.tasks.length}건</li>` : ""}</ul>` : ""}
     ${r.findings.length ? `<h4>확인할 경고</h4><ul>${r.findings.slice(0, 4).map(f => `<li><span class="tag ${f.level === "error" ? "error" : "warn"}">${f.level === "error" ? "오류" : "경고"}</span>${esc(f.message)}</li>`).join("")}${r.findings.length > 4 ? `<li>외 ${r.findings.length - 4}건</li>` : ""}</ul>` : ""}
-    ${r.inbound.length ? `<h4>내 계획에 영향을 주는 최근 변경</h4><ul>${r.inbound.map(x => `<li>${rtag(x.role, x.role_label)} ${esc(x.text)}<br><small class="note">${esc(x.affects)}</small></li>`).join("")}</ul>` : ""}
-    ${!r.findings.length && !r.inbound.length ? `<p class="note ok">확인할 것 없음</p>` : ""}
+    ${r.inbound.length ? `<h4>내 계획에 영향을 주는 변경 (확인 전)${r.role === ROLE ? ` <button class="mini" data-ackall="${esc(r.role)}">모두 확인</button>` : ""}</h4><ul>${r.inbound.map(x => `<li>${rtag(x.role, x.role_label)} ${esc(x.text)}${r.role === ROLE ? ` <button class="mini" data-ack="${x.id}">확인</button>` : ""}<br><small class="note">${esc(x.affects)}</small></li>`).join("")}${r.inbound_count > r.inbound.length ? `<li>외 ${r.inbound_count - r.inbound.length}건</li>` : ""}</ul>` : ""}
+    ${!r.findings.length && !r.inbound.length && !r.tasks.length ? `<p class="note ok">확인할 것 없음</p>` : ""}
   </div>`).join("")}</div>`;
   const head = `<thead><tr><th></th>${d.months.map(m => `<th style="text-align:center">${esc(short(m))}</th>`).join("")}</tr></thead>`;
   const bal = `<div class="scroll"><table class="mx">${head.replace("</tr>", "<th>수요 합</th><th>미충족</th></tr>")}<tbody>${d.balance.map(b => `<tr><td>${esc(b.sku_id)} <small>(${esc(b.grade)})</small></td>${
@@ -973,7 +1013,7 @@ function renderDashboard() {
   const cap = `<div class="scroll"><table class="mx">${head}<tbody>${d.capacity.map(r => `<tr><td>${rtag(r.kind)} ${esc(r.id)} <small>${esc(r.sub)}</small></td>${
     r.cells.map(c => `<td class="${ucls(c)}" title="${c.used} / ${c.slots}배치">${c.used ? c.pct + "%" : "·"}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
   const log = d.log.length ? `<ul class="log">${d.log.map(x => `<li>${esc(x.ts.slice(5, 16).replace("T", " "))} ${rtag(x.role, x.role_label)} ${esc(x.text)}${x.reason ? ` <small class="note">— ${esc(x.reason)}</small>` : ""}${x.affects_roles.length ? ` <small class="note">→ ${esc(x.affects_roles.join(", "))}</small>` : ""}</li>`).join("")}</ul>`
-    : `<p class="note">아직 기본정보 변경이 없습니다. 기본정보 탭에서 역할을 골라 고치면 여기에 바로 나타납니다.</p>`;
+    : `<p class="note">아직 변경이 없습니다. 계획·기본정보 탭에서 역할을 골라 고치면 여기에 바로 나타납니다.</p>`;
   $("#pane-dashboard").innerHTML = `${cards}${roles}
     <section><h2>수급 밸런스 (SKU × 월, 재고 개월)</h2>${bal}
       <div class="legend"><span><i style="background:var(--goods)"></i>안전재고 이상</span><span><i style="background:var(--warns)"></i>안전재고 미달</span><span><i style="background:var(--bads)"></i>판매계획 미충족</span></div></section>
@@ -982,21 +1022,53 @@ function renderDashboard() {
       <section><h2>생산 능력 사용률 (Base 계획 / 슬롯)</h2>${cap}
         <div class="legend"><span><i style="background:var(--accs)"></i>85% 미만</span><span><i style="background:var(--warns)"></i>85~100%</span><span><i style="background:var(--bads)"></i>슬롯 초과</span></div></section>
     </div>
-    <section><h2>최근 기본정보 변경</h2>${log}</section>`;
+    <section><h2>최근 변경 (기본정보 · 계획 · 할 일 승인)</h2>${log}</section>`;
 }
 
-// ---------------------------------------------------------------- 기본정보 관리
-let MD = null;
-let mdEdits = {};     // "entity|item|field" → 값
-let mdAdds = [];      // {entity, row}
-let mdDels = new Set(); // "entity|item"
-let mdStale = false;
-let mdTimer = null;
-let mdPreview = null;
+$("#pane-dashboard").addEventListener("click", async e => {
+  const t = e.target;
+  if (t.dataset.gotasks) { showTab("tasks"); return; }
+  if (!t.dataset.ack && !t.dataset.ackall) return;
+  const ids = t.dataset.ack ? [Number(t.dataset.ack)] : DASH.roles.find(r => r.role === t.dataset.ackall).inbound_ids;
+  try {
+    const {r, d} = await post("/api/acks", {role: ROLE, ids});
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    DASH = d; renderDashboard();
+  } catch (err) { toast(esc(err.message), true); }
+});
 
-const mdDirty = () => Object.keys(mdEdits).length + mdAdds.length + mdDels.size > 0;
-function mdClear() { mdEdits = {}; mdAdds = []; mdDels = new Set(); mdPreview = null; }
+// ---------------------------------------------------------------- 기본정보 · 계획 편집 (같은 작업본, 같은 흐름)
+let MD = null;
+let mdEdits = {};       // "entity/item/field" → 값
+let mdAdds = [];        // {entity, row}
+let mdDels = new Set(); // "entity/item"
+let mdStale = false;
+const mdTimer = {};
+let mdPreview = {master: null, plan: null};
+const mdFilter = {};    // entity → 검색어
+const GROUPS = {master: "#pane-masterdata", plan: "#pane-plan"};
+const groupOf = ent => (MD && MD.spec.find(x => x.name === ent) || {}).group || "master";
 const keyOf = (e, r) => e.key.map(k => r[k]).join("|");
+
+function mdChanges(g) {
+  const want = ent => !g || groupOf(ent) === g;
+  const out = [];
+  for (const [k, v] of Object.entries(mdEdits)) {
+    const [entity, item, field] = k.split("/");
+    if (want(entity)) out.push({op: "set", entity, item, field, value: v});
+  }
+  mdAdds.forEach(a => { if (want(a.entity)) out.push({op: "add", entity: a.entity, row: a.row}); });
+  mdDels.forEach(k => { const [entity, item] = k.split("/"); if (want(entity)) out.push({op: "delete", entity, item}); });
+  return out;
+}
+const mdDirty = g => mdChanges(g).length > 0;
+function mdClear(g) {
+  if (!g) { mdEdits = {}; mdAdds = []; mdDels = new Set(); mdPreview = {master: null, plan: null}; return; }
+  for (const k of Object.keys(mdEdits)) if (groupOf(k.split("/")[0]) === g) delete mdEdits[k];
+  mdAdds = mdAdds.filter(a => groupOf(a.entity) !== g);
+  mdDels = new Set([...mdDels].filter(k => groupOf(k.split("/")[0]) !== g));
+  mdPreview[g] = null;
+}
 
 async function loadMasterData() {
   try {
@@ -1007,93 +1079,133 @@ async function loadMasterData() {
     mdStale = false;
     renderMasterData();
   } catch (e) {
-    $("#pane-masterdata").innerHTML = `<div class="err">기본정보를 읽지 못했습니다.\n${esc(e.message)}</div>`;
+    for (const sel of Object.values(GROUPS)) $(sel).innerHTML = `<div class="err">작업본을 읽지 못했습니다.\n${esc(e.message)}</div>`;
   }
 }
 
-function mdChanges() {
-  const out = [];
-  for (const [k, v] of Object.entries(mdEdits)) {
-    const [entity, item, field] = k.split("/");
-    out.push({op: "set", entity, item, field, value: v});
+function renderMasterData() { renderGroup("master"); renderGroup("plan"); }
+
+// 입력 칸 하나 (참조는 고르기, 월은 YYYY-MM, 비워 둘 수 있는 칸은 '자동')
+function fieldInput(f, cur, attrs, cls) {
+  if (f.kind === "choice" || f.kind === "ref") {
+    const opts = f.kind === "choice" ? f.choices
+      : (f.wildcard ? ["*"] : []).concat(MD.rows[f.ref].map(r => keyOf(MD.spec.find(x => x.name === f.ref), r)));
+    const list = opts.includes(cur) || cur === "" ? opts : [cur, ...opts];
+    return `<select class="${cls}" ${attrs}>${cur === "" ? `<option value="">선택…</option>` : ""}${list.map(c => `<option${c === cur ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
   }
-  mdAdds.forEach(a => out.push({op: "add", entity: a.entity, row: a.row}));
-  mdDels.forEach(k => { const [entity, item] = k.split("/"); out.push({op: "delete", entity, item}); });
-  return out;
+  const num = f.kind === "int" || f.kind === "float";
+  const ph = f.optional ? "자동" : f.kind === "month" ? "YYYY-MM" : f.wildcard ? "* 가능" : f.label;
+  return `<input class="${cls}" ${attrs} value="${esc(cur)}" placeholder="${esc(ph)}" ${num ? `type="number" step="${f.kind === "int" ? 1 : "any"}"${f.min !== null ? ` min="${f.min}"` : ""}` : `maxlength="30"`}>`;
 }
 
-function renderMasterData() {
-  const d = MD;
+function renderGroup(g) {
+  const d = MD, pane = $(GROUPS[g]);
   const diffAt = {};
   d.diff.forEach(x => diffAt[[x.entity, x.item, x.field].join("/")] = x);
+  const gdiff = d.diff.filter(x => groupOf(x.entity) === g).length;
   const roleNote = ROLE
     ? `<p class="lead">${rtag(ROLE)} 역할로 보고 있습니다. <b>흰 칸</b>이 내가 관리하는 항목입니다. 다른 역할의 항목은 읽기만 하고, 바꿔야 하면 그 담당에게 요청합니다.</p>`
     : `<div class="banner">위쪽에서 역할을 고르면 내가 관리하는 칸을 고칠 수 있습니다. 지금은 조회만 합니다.</div>`;
   const ws = d.workspace.exists
-    ? (d.diff.length ? `작업본이 확정본(CSV)과 <b>${d.diff.length}칸</b> 다릅니다. S&OP 회의에서 합의하면 공급기획이 확정본에 반영합니다.` : "작업본이 확정본(CSV)과 같습니다.")
+    ? (d.diff.length ? `작업본이 확정본(CSV)과 <b>${d.diff.length}칸</b> 다릅니다${gdiff !== d.diff.length ? ` (이 탭 ${gdiff}칸)` : ""}. S&OP 회의에서 합의하면 공급기획이 확정본에 반영합니다.` : "작업본이 확정본(CSV)과 같습니다.")
     : "아직 변경이 없어 확정본(CSV)을 그대로 쓰고 있습니다. 첫 저장 때 작업본(sop.db)을 만듭니다.";
   const supplyBtns = ROLE === "SUPPLY" && d.workspace.exists
-    ? `<div class="btns" style="display:flex;gap:8px;margin-top:8px"><button class="btn" id="md-confirm"${d.diff.length ? "" : " disabled"}>확정본(CSV)에 반영</button><button class="btn danger" id="md-reset">작업본을 확정본으로 되돌리기</button></div>` : "";
-  const stale = mdStale ? `<div class="banner">다른 창에서 기본정보가 바뀌었습니다. 내 변경을 저장하기 전에 <button class="btn" id="md-reload">다시 불러오기</button>로 최신 값을 확인하세요 (내 변경은 버려집니다).</div>` : "";
+    ? `<div style="display:flex;gap:8px;margin-top:8px"><button class="btn" data-act="confirm"${d.diff.length ? "" : " disabled"}>확정본(CSV)에 반영</button><button class="btn danger" data-act="reset">작업본을 확정본으로 되돌리기</button></div>` : "";
+  const stale = mdStale ? `<div class="banner">다른 창에서 작업본이 바뀌었습니다. 내 변경을 저장하기 전에 <button class="btn" data-act="reload">다시 불러오기</button>로 최신 값을 확인하세요 (내 변경은 버려집니다).</div>` : "";
+  const title = g === "plan"
+    ? `<h2>계획 (작업본)</h2><p class="note">판매계획은 ${rtag("SUPPLY")}, DP 생산계획은 ${rtag("DP")}, DS 생산계획은 ${rtag("DS")}이 고칩니다. 저장하면 연동 엔진이 확정본과 비교해 필요한 조치를 다른 담당의 <b>할 일</b>로 올립니다.</p>`
+    : `<h2>기본정보 관리</h2>`;
 
-  const sections = d.spec.map(e => {
-    if (e.name === "site_licenses" && !d.licenses_present && !(ROLE === e.owner))
-      return `<section><h2>${esc(e.label)}</h2><p class="note">site_licenses.csv가 없어서 모든 Site가 모든 권역 허가를 가진 것으로 계산합니다 (가정 A12).</p></section>`;
-    const canRow = ROLE === e.owner;
-    const head = `<tr>${e.fields.map(f => `<th title="${esc(f.affects ? "바뀌면: " + f.affects + (f.affects_roles.length ? " → " + f.affects_roles.join(", ") : "") : "")}${f.help ? "\n" + esc(f.help) : ""}">${esc(f.label)}${f.unit ? ` <small>(${esc(f.unit)})</small>` : ""}${f.owner ? `<br>${rtag(f.owner)}` : ""}</th>`).join("")}${canRow ? "<th></th>" : ""}</tr>`;
-    const body = d.rows[e.name].map(r => {
-      const item = keyOf(e, r), dk = e.name + "/" + item, del = mdDels.has(dk);
-      const isNew = d.diff.some(x => x.entity === e.name && x.item === item && x.work === "추가됨");
-      const cells = e.fields.map(f => {
-        const ek = [e.name, item, f.name].join("/");
-        const cur = ek in mdEdits ? mdEdits[ek] : r[f.name];
-        const df = diffAt[ek];
-        const cf = df ? `<small class="cf" title="확정본 값">확정 ${esc(df.confirmed)}</small>` : "";
-        if (ROLE && f.owner === ROLE && !del) {
-          const cls = ek in mdEdits ? "dirty" : "";
-          const inp = f.kind === "choice"
-            ? `<select class="${cls}" data-ek="${esc(ek)}">${f.choices.map(c => `<option${c === cur ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`
-            : `<input class="${cls}" data-ek="${esc(ek)}" value="${esc(cur)}" ${f.kind === "int" || f.kind === "float" ? `type="number" step="${f.kind === "int" ? 1 : "any"}"${f.min !== null ? ` min="${f.min}"` : ""}` : `maxlength="30"`}>`;
-          return `<td>${inp}${cf}</td>`;
-        }
-        return `<td class="ro">${esc(cur)}${cf}</td>`;
-      }).join("");
-      return `<tr class="${del ? "del" : isNew ? "new" : ""}">${cells}${canRow ? `<td><button class="x" data-del="${esc(dk)}">${del ? "취소" : "삭제"}</button></td>` : ""}</tr>`;
-    }).join("");
-    const adds = mdAdds.map((a, i) => a.entity !== e.name ? "" : `<tr class="new">${e.fields.map(f => `<td>${
-      f.kind === "choice" ? `<select data-add="${i}" data-f="${esc(f.name)}">${f.choices.map(c => `<option${c === a.row[f.name] ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>`
-      : `<input data-add="${i}" data-f="${esc(f.name)}" value="${esc(a.row[f.name] || "")}" placeholder="${esc(f.wildcard ? "* 가능" : f.label)}">`}</td>`).join("")}<td><button class="x" data-unadd="${i}">빼기</button></td></tr>`).join("");
-    const deleted = d.diff.filter(x => x.entity === e.name && x.work === "삭제됨");
-    return `<section><h2>${esc(e.label)} <small class="note">추가·삭제 ${rtag(e.owner)}</small></h2>${e.help ? `<p class="note">${esc(e.help)}</p>` : ""}
-      <div class="scroll"><table class="md"><thead>${head}</thead><tbody>${body}${adds}</tbody></table></div>
-      ${canRow ? `<div class="adds"><button data-new="${esc(e.name)}">+ ${esc(e.label)} 추가</button></div>` : ""}
-      ${deleted.length ? `<p class="note">작업본에서 삭제됨(확정본에는 있음): ${deleted.map(x => esc(x.item.replace(/\|/g, " · "))).join(", ")}</p>` : ""}</section>`;
-  }).join("");
-
-  const n = mdChanges().length;
+  const sections = d.spec.filter(e => e.group === g).map(e => e.name === "demand" ? demandPivot(e, diffAt) : entityTable(e, diffAt)).join("");
+  const n = mdChanges(g).length;
+  const old = $(`#md-reason-${g}`);
   const bar = ROLE ? `<div class="mdbar"><span>${n ? `변경 <b>${n}</b>건` : "바꾼 것 없음"}</span>
-      <input id="md-reason" maxlength="200" placeholder="변경 사유 (예: CMO-B 라인 증설 확정, 2027-05부터)" value="${esc($("#md-reason") ? $("#md-reason").value : "")}">
-      <button class="btn primary" id="md-save"${n ? "" : " disabled"}>저장하고 알리기</button><button class="btn" id="md-undo"${n ? "" : " disabled"}>되돌리기</button>
-      <span class="note" id="md-msg"></span></div>` : "";
+      <input id="md-reason-${g}" maxlength="200" placeholder="${g === "plan" ? "변경 사유 (예: 미국 2027 하반기 판매 상향)" : "변경 사유 (예: CMO-B 라인 증설 확정, 2027-05부터)"}" value="${esc(old ? old.value : "")}">
+      <button class="btn primary" data-act="save"${n ? "" : " disabled"}>저장하고 알리기</button><button class="btn" data-act="undo"${n ? "" : " disabled"}>되돌리기</button>
+      <span class="note" id="md-msg-${g}"></span></div>` : "";
   const log = d.log.length ? `<ul class="log">${d.log.map(x => `<li>${esc(x.ts.replace("T", " "))} ${rtag(x.role, x.role_label)} ${esc(x.text)}${x.reason ? ` <small class="note">— ${esc(x.reason)}</small>` : ""}</li>`).join("")}</ul>` : `<p class="note">변경 이력 없음</p>`;
-  $("#pane-masterdata").innerHTML = `<section><h2>기본정보 관리</h2>${roleNote}<p class="note">${ws}</p>${supplyBtns}</section>${stale}
-    ${sections}${bar}<div id="md-preview">${mdPreview || ""}</div>
+  const focus = document.activeElement && pane.contains(document.activeElement) && document.activeElement.dataset.filter;
+  pane.innerHTML = `<section>${title}${roleNote}<p class="note">${ws}</p>${supplyBtns}</section>${stale}
+    ${sections}${bar}<div id="md-preview-${g}">${mdPreview[g] || ""}</div>
     <section><h2>변경 이력</h2>${log}</section>`;
+  if (focus) { const el = pane.querySelector(`[data-filter="${focus}"]`); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
 }
 
-function mdMsg(text, cls) { const el = $("#md-msg"); if (el) { el.textContent = text; el.className = "note " + (cls || ""); } }
+function entityTable(e, diffAt) {
+  const d = MD;
+  if (e.name === "site_licenses" && !d.licenses_present && !(ROLE === e.owner))
+    return `<section><h2>${esc(e.label)}</h2><p class="note">site_licenses.csv가 없어서 모든 Site가 모든 권역 허가를 가진 것으로 계산합니다 (가정 A12).</p></section>`;
+  const canRow = ROLE === e.owner;
+  const q = (mdFilter[e.name] || "").trim().toLowerCase();
+  const all = d.rows[e.name];
+  const shown = q ? all.filter(r => Object.values(r).join(" ").toLowerCase().includes(q)) : all;
+  const head = `<tr>${e.fields.map(f => `<th title="${esc(f.affects ? "바뀌면: " + f.affects + (f.affects_roles.length ? " → " + f.affects_roles.join(", ") : "") : "")}${f.help ? "\n" + esc(f.help) : ""}">${esc(f.label)}${f.unit ? ` <small>(${esc(f.unit)})</small>` : ""}${f.owner ? `<br>${rtag(f.owner)}` : ""}</th>`).join("")}${canRow ? "<th></th>" : ""}</tr>`;
+  const body = shown.map(r => {
+    const item = keyOf(e, r), dk = e.name + "/" + item, del = mdDels.has(dk);
+    const isNew = d.diff.some(x => x.entity === e.name && x.item === item && x.work === "추가됨");
+    const cells = e.fields.map(f => {
+      const ek = [e.name, item, f.name].join("/");
+      const cur = ek in mdEdits ? mdEdits[ek] : r[f.name];
+      const df = diffAt[ek];
+      const cf = df ? `<small class="cf" title="확정본 값">확정 ${esc(df.confirmed || "(빈 값)")}</small>` : "";
+      if (ROLE && f.owner === ROLE && !del) return `<td>${fieldInput(f, cur, `data-ek="${esc(ek)}"`, ek in mdEdits ? "dirty" : "")}${cf}</td>`;
+      return `<td class="ro">${cur === "" && f.optional ? `<span class="note">자동</span>` : esc(cur)}${cf}</td>`;
+    }).join("");
+    return `<tr class="${del ? "del" : isNew ? "new" : ""}">${cells}${canRow ? `<td><button class="x" data-del="${esc(dk)}">${del ? "취소" : "삭제"}</button></td>` : ""}</tr>`;
+  }).join("");
+  const adds = mdAdds.map((a, i) => a.entity !== e.name ? "" : `<tr class="new">${e.fields.map(f =>
+    `<td>${fieldInput(f, a.row[f.name] || "", `data-add="${i}" data-f="${esc(f.name)}"`, "")}</td>`).join("")}<td><button class="x" data-unadd="${i}">빼기</button></td></tr>`).join("");
+  const deleted = d.diff.filter(x => x.entity === e.name && x.work === "삭제됨");
+  const filter = all.length > 12 ? `<input class="filter" data-filter="${esc(e.name)}" value="${esc(mdFilter[e.name] || "")}" placeholder="찾기 (SKU, Site, 월 …)"> <small class="note">${shown.length} / ${all.length}행</small>` : "";
+  return `<section><h2>${esc(e.label)} <small class="note">추가·삭제 ${rtag(e.owner)}</small></h2>${e.help ? `<p class="note">${esc(e.help)}</p>` : ""}${filter}
+    <div class="scroll"><table class="md"><thead>${head}</thead><tbody>${body}${adds}</tbody></table></div>
+    ${canRow ? `<div class="adds"><button data-new="${esc(e.name)}">+ ${esc(e.label)} 추가</button></div>` : ""}
+    ${deleted.length ? `<p class="note">작업본에서 삭제됨(확정본에는 있음): ${deleted.map(x => esc(x.item.replace(/\|/g, " · "))).join(", ")}</p>` : ""}</section>`;
+}
 
-function mdSchedulePreview() {
-  clearTimeout(mdTimer);
-  if (!mdChanges().length) { mdPreview = null; const b = $("#md-preview"); if (b) b.innerHTML = ""; return; }
-  mdTimer = setTimeout(async () => {
+// 판매계획은 SKU × 월 표로 본다. 없는 칸에 수량을 넣으면 행을 추가한다.
+function demandPivot(e, diffAt) {
+  const rows = MD.rows.demand, at = {};
+  rows.forEach(r => at[r.sku_id + "|" + r.month] = r);
+  const pending = {};
+  mdAdds.forEach(a => { if (a.entity === "demand") pending[a.row.sku_id + "|" + a.row.month] = a.row.qty; });
+  const months = [...new Set(rows.map(r => r.month).concat(Object.keys(pending).map(k => k.split("|")[1])))].sort();
+  const can = ROLE === e.owner;
+  const val = item => {
+    const ek = "demand/" + item + "/qty";
+    if (ek in mdEdits) return [mdEdits[ek], "dirty"];
+    if (item in pending) return [pending[item], "dirty"];
+    return [at[item] ? at[item].qty : "", ""];
+  };
+  const body = MD.rows.skus.map(s => {
+    let tot = 0;
+    const cells = months.map(m => {
+      const item = s.sku_id + "|" + m, [v, cls] = val(item);
+      tot += Number(v) || 0;
+      const df = diffAt["demand/" + item + "/qty"] || MD.diff.find(x => x.entity === "demand" && x.item === item && !x.field);
+      const cf = df ? `<small class="cf" title="확정본 값">확정 ${esc(df.field ? df.confirmed : df.work === "추가됨" ? "없음" : df.confirmed)}</small>` : "";
+      if (can && !mdDels.has("demand/" + item)) return `<td><input class="${cls}" type="number" min="0" step="1" data-pv="${esc(item)}" value="${esc(v)}" placeholder="·">${cf}</td>`;
+      return `<td class="ro" style="text-align:right">${v === "" ? `<span class="note">·</span>` : fmt(v)}${cf}</td>`;
+    }).join("");
+    return `<tr><td>${esc(s.sku_id)} <small class="note">${esc(s.region)}</small></td>${cells}<td class="tot">${fmt(tot)}</td></tr>`;
+  }).join("");
+  return `<section><h2>${esc(e.label)} <small class="note">${rtag(e.owner)} · unit</small></h2><p class="note">${esc(e.help)}. 바꾸면 DP 담당에게 추가 생산·조정 할 일이 갑니다.</p>
+    <div class="scroll"><table class="md pv"><thead><tr><th>SKU</th>${months.map(m => `<th style="text-align:right">${esc(short(m))}</th>`).join("")}<th style="text-align:right">합계</th></tr></thead><tbody>${body}</tbody></table></div></section>`;
+}
+
+function mdMsg(g, text, cls) { const el = $(`#md-msg-${g}`); if (el) { el.textContent = text; el.className = "note " + (cls || ""); } }
+
+function mdSchedulePreview(g) {
+  clearTimeout(mdTimer[g]);
+  if (!mdChanges(g).length) { mdPreview[g] = null; const b = $(`#md-preview-${g}`); if (b) b.innerHTML = ""; return; }
+  mdTimer[g] = setTimeout(async () => {
     try {
-      const {r, d} = await post("/api/masterdata/preview", {role: ROLE, changes: mdChanges()});
+      const {r, d} = await post("/api/masterdata/preview", {role: ROLE, changes: mdChanges(g)});
       if (!r.ok) throw new Error(d.error || r.statusText);
-      mdPreview = mdPreviewHTML(d);
-    } catch (e) { mdPreview = `<div class="err">${esc(e.message)}</div>`; }
-    const b = $("#md-preview");
-    if (b) b.innerHTML = mdPreview;
+      mdPreview[g] = mdPreviewHTML(d);
+    } catch (e) { mdPreview[g] = `<div class="err">${esc(e.message)}</div>`; }
+    const b = $(`#md-preview-${g}`);
+    if (b) b.innerHTML = mdPreview[g];
   }, 300);
 }
 
@@ -1106,60 +1218,186 @@ function mdPreviewHTML(d) {
     ${im.added.length ? `<h3>새로 생기는 경고</h3><ul class="find">${im.added.slice(0, 8).map(f => `<li><span class="tag ${f.level === "error" ? "error" : "warn"}">${f.level === "error" ? "부족" : "경고"}</span>${esc(f.message)}</li>`).join("")}${im.added.length > 8 ? `<li>외 ${im.added.length - 8}건</li>` : ""}</ul>` : ""}
     ${im.removed.length ? `<h3>사라지는 경고</h3><ul class="find">${im.removed.slice(0, 5).map(m => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}
     ${aff ? `<h3>연동: 다른 역할에 알림</h3><ul class="find">${aff}</ul>` : ""}
-    <p class="note">부족(DS 음수 등)이 생겨도 저장할 수 있습니다. 저장하면 영향받는 담당에게 바로 알려 대응하게 합니다. 계획을 계산할 수 없게 만드는 변경만 막습니다.</p></section>`;
+    <p class="note">부족(DS 음수 등)이 생겨도 저장할 수 있습니다. 저장하면 연동 엔진이 필요한 조치를 담당별 할 일로 올립니다. 계획을 계산할 수 없게 만드는 변경만 막습니다.</p></section>`;
 }
 
-$("#pane-masterdata").addEventListener("change", e => {
-  const t = e.target;
-  if (t.dataset.ek) {
-    const [entity, item, field] = t.dataset.ek.split("/");
-    const row = MD.rows[entity].find(r => keyOf(MD.spec.find(x => x.name === entity), r) === item);
-    if (String(row[field]) === t.value.trim()) delete mdEdits[t.dataset.ek]; else mdEdits[t.dataset.ek] = t.value.trim();
-  } else if (t.dataset.add !== undefined) {
-    mdAdds[Number(t.dataset.add)].row[t.dataset.f] = t.value.trim();
-  } else return;
-  renderMasterData();
-  mdSchedulePreview();
+const taskSummary = nt => Object.entries(nt || {}).filter(([, n]) => n).map(([r, n]) => `${ROLE_LABEL[r]} ${n}건`).join(", ");
+
+function nextBatchId(entity) {
+  const prefix = entity === "planned_dp" ? "DP-W" : "DS-W";
+  const used = new Set(MD.rows[entity].map(r => r.batch_id).concat(mdAdds.filter(a => a.entity === entity).map(a => a.row.batch_id)));
+  for (let i = 1; ; i++) { const id = prefix + String(i).padStart(3, "0"); if (!used.has(id)) return id; }
+}
+
+Object.entries(GROUPS).forEach(([g, sel]) => {
+  const pane = $(sel);
+  pane.addEventListener("input", e => {
+    const t = e.target;
+    if (!t.dataset.filter) return;
+    mdFilter[t.dataset.filter] = t.value;
+    renderGroup(g);
+  });
+  pane.addEventListener("change", e => {
+    const t = e.target;
+    if (t.dataset.filter) return;
+    if (t.dataset.ek) {
+      const [entity, item, field] = t.dataset.ek.split("/");
+      const row = MD.rows[entity].find(r => keyOf(MD.spec.find(x => x.name === entity), r) === item);
+      if (String(row[field]) === t.value.trim()) delete mdEdits[t.dataset.ek]; else mdEdits[t.dataset.ek] = t.value.trim();
+    } else if (t.dataset.pv) {
+      const item = t.dataset.pv, [sku_id, month] = item.split("|"), v = t.value.trim();
+      const row = MD.rows.demand.find(r => r.sku_id === sku_id && r.month === month);
+      const ek = "demand/" + item + "/qty";
+      if (row) { if (String(row.qty) === v) delete mdEdits[ek]; else mdEdits[ek] = v; }
+      else {
+        const i = mdAdds.findIndex(a => a.entity === "demand" && a.row.sku_id === sku_id && a.row.month === month);
+        if (i >= 0) mdAdds.splice(i, 1);
+        if (v !== "") mdAdds.push({entity: "demand", row: {sku_id, month, qty: v}});
+      }
+    } else if (t.dataset.add !== undefined) {
+      mdAdds[Number(t.dataset.add)].row[t.dataset.f] = t.value.trim();
+    } else return;
+    renderGroup(g);
+    mdSchedulePreview(g);
+  });
+  pane.addEventListener("click", async e => {
+    const t = e.target, act = t.dataset.act;
+    if (t.dataset.del) { mdDels.has(t.dataset.del) ? mdDels.delete(t.dataset.del) : mdDels.add(t.dataset.del); renderGroup(g); mdSchedulePreview(g); return; }
+    if (t.dataset.new) {
+      const ent = MD.spec.find(x => x.name === t.dataset.new);
+      const row = Object.fromEntries(ent.fields.map(f => [f.name, f.kind === "choice" ? f.choices[0] : ""]));
+      if (ent.name === "planned_dp" || ent.name === "planned_ds") row.batch_id = nextBatchId(ent.name);
+      mdAdds.push({entity: ent.name, row});
+      renderGroup(g); return;
+    }
+    if (t.dataset.unadd !== undefined) { mdAdds.splice(Number(t.dataset.unadd), 1); renderGroup(g); mdSchedulePreview(g); return; }
+    if (act === "undo") { mdClear(g); renderGroup(g); return; }
+    if (act === "reload") { mdClear(); loadMasterData(); return; }
+    if (act === "save") {
+      try {
+        lastSave = Date.now();
+        const {r, d} = await post("/api/masterdata/save", {role: ROLE, changes: mdChanges(g), reason: $(`#md-reason-${g}`).value.trim()});
+        if (!r.ok) throw new Error(d.error || r.statusText);
+        MD = d.view; mdClear(g); mdStale = false;
+        const reason = $(`#md-reason-${g}`); if (reason) reason.value = "";
+        renderMasterData();
+        const who = d.affects.flatMap(a => a.roles).filter((v, i, a) => a.indexOf(v) === i);
+        const nt = taskSummary(d.new_tasks);
+        mdMsg(g, `${d.count}건 저장했습니다.` + (who.length ? ` ${who.join(", ")}에게 알렸습니다.` : "") + (nt ? ` 새 할 일: ${nt}.` : ""), "ok");
+        refreshAll(true);
+      } catch (err) { mdMsg(g, err.message, "err"); }
+      return;
+    }
+    if (act === "confirm" || act === "reset") {
+      const confirmIt = act === "confirm";
+      const open = TK ? Object.values(TK.counts).reduce((a, b) => a + b, 0) : 0;
+      if (!confirm(confirmIt ? `작업본의 ${MD.diff.length}칸(기본정보·계획)을 확정본(CSV)에 씁니다. 이후 L2 검증과 CLI도 새 값을 씁니다.${open ? `\n열린 할 일 ${open}건은 새 확정본 기준으로 다시 계산됩니다.` : ""}\n(이전 파일은 .bak으로 남습니다) 반영할까요?`
+                             : "작업본의 기본정보·계획을 모두 확정본(CSV) 값으로 되돌립니다. 변경 이력은 남습니다. 되돌릴까요?")) return;
+      try {
+        lastSave = Date.now();
+        const {r, d} = await post(confirmIt ? "/api/masterdata/confirm" : "/api/masterdata/reset", {role: ROLE});
+        if (!r.ok) throw new Error(d.error || r.statusText);
+        MD = d.view; mdClear();
+        renderMasterData();
+        refreshAll(true);
+      } catch (err) { alert(err.message); }
+    }
+  });
 });
-$("#pane-masterdata").addEventListener("click", async e => {
-  const t = e.target;
-  if (t.dataset.del) { mdDels.has(t.dataset.del) ? mdDels.delete(t.dataset.del) : mdDels.add(t.dataset.del); renderMasterData(); mdSchedulePreview(); return; }
-  if (t.dataset.new) {
-    const ent = MD.spec.find(x => x.name === t.dataset.new);
-    mdAdds.push({entity: ent.name, row: Object.fromEntries(ent.fields.map(f => [f.name, f.kind === "choice" ? f.choices[0] : ""]))});
-    renderMasterData(); return;
+
+// ---------------------------------------------------------------- 할 일 (연동 제안 → 승인 / 수정 후 승인 / 반려)
+let TK = null;
+let tkAll = false;
+
+async function loadTasks() {
+  try {
+    const r = await fetch(`/api/tasks?role=${encodeURIComponent(ROLE)}&all=${tkAll ? 1 : 0}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    TK = d;
+    $("#tk-badge").textContent = ROLE && d.counts[ROLE] ? d.counts[ROLE] : "";
+    renderTasks();
+  } catch (e) {
+    $("#pane-tasks").innerHTML = `<div class="err">할 일을 읽지 못했습니다.\n${esc(e.message)}</div>`;
   }
-  if (t.dataset.unadd !== undefined) { mdAdds.splice(Number(t.dataset.unadd), 1); renderMasterData(); mdSchedulePreview(); return; }
-  if (t.id === "md-undo") { mdClear(); renderMasterData(); return; }
-  if (t.id === "md-reload") { mdClear(); loadMasterData(); return; }
-  if (t.id === "md-save") {
-    try {
-      lastSave = Date.now();
-      const {r, d} = await post("/api/masterdata/save", {role: ROLE, changes: mdChanges(), reason: $("#md-reason").value.trim()});
-      if (!r.ok) throw new Error(d.error || r.statusText);
-      MD = d.view; mdClear(); mdStale = false;
-      renderMasterData();
-      const who = d.affects.flatMap(a => a.roles).filter((v, i, a) => a.indexOf(v) === i);
-      mdMsg(`${d.count}건 저장했습니다.` + (who.length ? ` ${who.join(", ")}에게 알렸습니다.` : ""), "ok");
-    } catch (err) { mdMsg(err.message, "err"); }
-    return;
+}
+
+function renderTasks() {
+  const d = TK;
+  const chips = Object.entries(d.roles).map(([r, l]) => `<span>${rtag(r, l)} 열림 <b>${d.counts[r] || 0}</b></span>`).join("");
+  const intro = `<section><h2>할 일 (연동 제안)</h2>
+    <p class="lead">누가 계획이나 기본정보를 저장하면 연동 엔진이 <b>확정본 대비</b> 모자라는 곳을 계산해 맡은 담당에게 제안을 올립니다.
+    승인하면 작업본 계획에 바로 들어가고, 그 결과로 다음 담당의 할 일이 이어서 생깁니다 (판매↑ → DP 추가 → DS 착수).
+    반려하면 사유와 함께 공급기획에 조정 요청이 갑니다. 상황이 바뀌어 필요 없어진 제안은 자동으로 닫힙니다.</p>
+    ${ROLE ? "" : `<div class="banner">위쪽에서 역할을 고르면 내 할 일을 처리할 수 있습니다. 지금은 모든 역할의 열린 할 일을 보여 줍니다.</div>`}
+    <div class="chips">${chips}<label class="chk" style="margin:0 0 0 auto!important"><input type="checkbox" id="tk-all"${tkAll ? " checked" : ""}> 처리된 것·다른 역할 것도 보기</label></div></section>`;
+  const list = d.tasks.length ? `<div class="tasks">${d.tasks.map(taskHTML).join("")}</div>`
+    : `<section><p class="placeholder">${ROLE ? `${esc(ROLE_LABEL[ROLE])}의 열린 할 일이 없습니다.` : "열린 할 일이 없습니다."}<br><small>판매계획·생산계획·기본정보가 바뀌어 대응이 필요해지면 여기에 나타납니다.</small></p></section>`;
+  $("#pane-tasks").innerHTML = intro + list;
+}
+
+function taskHTML(t) {
+  const mine = ROLE && t.role === ROLE && t.status === "open";
+  const pr = t.proposal;
+  let prop = "";
+  if (pr && pr.op === "add") {
+    const ent = TK.spec[pr.entity];
+    prop = `<div class="prop">${ent.fields.filter(f => f.name in pr.row).map(f => {
+      const v = pr.row[f.name], fixed = !mine || f.name === "sku_id" || f.name === "product_id";
+      const ph = f.optional ? `자동 — ${f.help.replace(/^비우면 /, "")}` : "";
+      if (fixed) return `<label>${esc(f.label)}<span class="ro">${v === "" ? "자동" : esc(v)}</span></label>`;
+      return `<label title="${esc(ph)}">${esc(f.label)}${f.unit ? ` (${esc(f.unit)})` : ""}<input data-tk="${t.id}" data-f="${esc(f.name)}" data-orig="${esc(v)}" value="${esc(v)}" placeholder="${esc(f.optional ? "자동" : f.kind === "month" ? "YYYY-MM" : "")}"></label>`;
+    }).join("")}<label>반영 대상<span class="ro">${esc(ent.label)} 행 추가</span></label></div>`;
+  } else if (pr && pr.op === "delete") {
+    prop = `<div class="prop"><label>반영 대상<span class="ro">${esc(TK.spec[pr.entity].label)}에서 ${esc(pr.item)} 삭제</span></label></div>`;
   }
-  if (t.id === "md-confirm" || t.id === "md-reset") {
-    const confirmIt = t.id === "md-confirm";
-    if (!confirm(confirmIt ? `작업본의 기본정보 ${MD.diff.length}칸을 확정본(CSV)에 씁니다. 이후 L2 검증과 CLI도 새 값을 씁니다.\n(이전 파일은 .bak으로 남습니다) 반영할까요?`
-                           : "작업본의 기본정보를 모두 확정본(CSV) 값으로 되돌립니다. 변경 이력은 남습니다. 되돌릴까요?")) return;
-    try {
-      lastSave = Date.now();
-      const {r, d} = await post(confirmIt ? "/api/masterdata/confirm" : "/api/masterdata/reset", {role: ROLE});
-      if (!r.ok) throw new Error(d.error || r.statusText);
-      MD = d.view; mdClear();
-      renderMasterData();
-    } catch (err) { alert(err.message); }
+  const when = t.created.slice(5, 16).replace("T", " ");
+  const closed = t.status !== "open"
+    ? `<p class="meta"><span class="tag ${t.status === "rejected" ? "rejected" : t.status === "resolved" ? "" : "added"}">${esc(t.status_label)}</span>${esc((t.resolved || "").slice(5, 16).replace("T", " "))}${t.resolved_by ? ` · ${esc(ROLE_LABEL[t.resolved_by] || t.resolved_by)}` : ""}${t.note ? ` — ${esc(t.note)}` : ""}</p>` : "";
+  const acts = mine ? `<div class="acts">
+      <input data-tkr="${t.id}" maxlength="200" placeholder="${pr ? "메모 (선택) · 반려할 때는 사유 필수" : "메모 (선택)"}">
+      <button class="btn primary" data-approve="${t.id}">${pr ? "승인" : "확인함"}</button>
+      ${t.role !== "SUPPLY" ? `<button class="btn danger" data-reject="${t.id}">반려</button>` : ""}</div>` : "";
+  const kind = {dp_add: "DP 추가", dp_cancel: "DP 취소", ds_add: "DS 착수", supply_gap: "판매 미충족", supply_risk: "공급 위험", escalation: "조정 요청"}[t.kind] || t.kind;
+  return `<div class="task ${esc(t.role)}${t.status !== "open" ? " closed" : ""}">
+    <p class="meta">#${t.id} · ${rtag(t.role, t.role_label)} <span class="tag">${esc(kind)}</span>${esc(when)}</p>
+    <h3>${esc(t.title)}</h3><p class="detail">${esc(t.detail)}</p>${prop}${acts}${closed}
+    <p class="note" id="tk-msg-${t.id}"></p></div>`;
+}
+
+$("#pane-tasks").addEventListener("change", e => {
+  if (e.target.id === "tk-all") { tkAll = e.target.checked; loadTasks(); return; }
+  if (e.target.dataset.tk) e.target.classList.toggle("dirty", e.target.value.trim() !== e.target.dataset.orig);
+});
+$("#pane-tasks").addEventListener("click", async e => {
+  const t = e.target, id = t.dataset.approve || t.dataset.reject;
+  if (!id) return;
+  const reason = ($(`[data-tkr="${id}"]`) || {value: ""}).value.trim();
+  const msg = (text, cls) => { const el = $(`#tk-msg-${id}`); if (el) { el.textContent = text; el.className = "note " + (cls || ""); } };
+  let path = "/api/tasks/approve", body = {role: ROLE, id: Number(id), reason};
+  if (t.dataset.reject) {
+    if (!reason) { msg("반려 사유를 메모 칸에 쓰세요. 공급기획이 조정할 때 봅니다.", "bad"); return; }
+    path = "/api/tasks/reject";
+  } else {
+    const row = {};
+    document.querySelectorAll(`[data-tk="${id}"]`).forEach(x => { if (x.value.trim() !== x.dataset.orig) row[x.dataset.f] = x.value.trim(); });
+    if (Object.keys(row).length) body.row = row;
   }
+  try {
+    lastSave = Date.now();
+    t.disabled = true;
+    const {r, d} = await post(path, body);
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    const nt = taskSummary(d.new_tasks);
+    toast(`<b>#${id} ${esc({approved: "승인", modified: "수정 후 승인", rejected: "반려", noted: "확인함"}[d.status])}</b>${
+      d.status === "rejected" ? "<small>공급기획에 조정 요청을 올렸습니다</small>" : d.status === "noted" ? "" : "<small>작업본 계획에 반영했습니다</small>"}${nt ? `<small>이어서 생긴 할 일: ${esc(nt)}</small>` : ""}`, true);
+    await refreshAll(true);
+  } catch (err) { t.disabled = false; msg(err.message, "bad"); }
 });
 
 connectEvents();
 load(false);
+loadTasks();
 </script>
 </body>
 </html>

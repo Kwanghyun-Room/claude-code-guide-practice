@@ -89,20 +89,26 @@ def view(
            for x in data.lines.values()]
     )
 
-    log = workspace.log(folder, 40)
+    log = workspace.log(folder, 200)
     diff = workspace.diff(folder)
+    open_tasks = workspace.tasks(folder, open_only=True)
     roles = []
     for role, label in workspace.ROLES.items():
         owned = sum(1 for e in workspace.ENTITIES.values() for f in e.fields if f.owner == role) \
             + sum(1 for e in workspace.ENTITIES.values() if e.owner == role)
         mine_diff = [d for d in diff if _owner_of(d) == role]
+        seen = workspace.acked(folder, role)
         inbound = [x for x in log if x["role"] != role and x["action"] in ("set", "add", "delete")
-                   and role in workspace.affects(x["entity"], x["field"])[1]]
+                   and role in workspace.affects(x["entity"], x["field"])[1] and int(x["id"]) not in seen]
+        mine = [t for t in open_tasks if t["role"] == role]
         roles.append({
             "role": role, "label": label, "owned": owned, "diff": len(mine_diff),
             "findings": [{"level": f.level, "message": f.message} for f in findings if FINDING_ROLE.get(f.code, "SUPPLY") == role],
             "inbound": [entry(x) for x in inbound[:5]],
             "inbound_count": len(inbound),
+            "inbound_ids": [int(x["id"]) for x in inbound],
+            "tasks": [{"id": t["id"], "title": t["title"], "kind": t["kind"]} for t in mine[:4]],
+            "task_count": len(mine),
         })
 
     k = base.kpi
@@ -121,6 +127,7 @@ def view(
         "roles": roles,
         "log": [entry(x) for x in log[:15]],
         "workspace": {"exists": workspace.exists(folder), "diff": len(diff)},
+        "tasks": {"open": len(open_tasks)},
     }
 
 

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from . import checks, dashboard, engine, loader, report, sensitivity, store, views, workspace
+from . import checks, dashboard, engine, linking, loader, report, sensitivity, store, views, workspace
 from .model import PlanData
 
 STATIC = Path(__file__).resolve().parent / "web"
@@ -37,6 +37,7 @@ class App:
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()  # 저장·삭제가 겹치지 않게
         self._state: Optional[Tuple[PlanData, engine.Result, Dict[str, object]]] = None
+        self._confirmed: Optional[PlanData] = None  # 확정본(CSV) — 할 일 제안의 기준
         self._cond = threading.Condition()  # 실시간 알림 (SSE)
         self._events: List[Tuple[int, Dict[str, object]]] = []
         self._seq = 0
@@ -45,13 +46,30 @@ class App:
     def state(self, reload: bool = False) -> Tuple[PlanData, engine.Result, Dict[str, object]]:
         with self._lock:
             if reload or self._state is None:
+                if reload:
+                    self._confirmed = None
                 data = loader.load(self.folder, workspace.rows(self.folder))  # 기본정보는 작업본 우선
                 base = engine.run_base(data)
                 self._state = (data, base, views.master_view(data, self.folder, base))
             return self._state
 
+    def confirmed(self) -> PlanData:
+        with self._lock:
+            if self._confirmed is None:
+                self._confirmed = loader.load(self.folder)
+            return self._confirmed
+
+    def _changed(self) -> None:
+        """작업본이 바뀌었다: 다음 요청에서 다시 계산한다 (확정본 캐시는 그대로)."""
+        with self._lock:
+            self._state = None
+
     def master(self, reload: bool = False) -> Dict[str, object]:
-        return self.state(reload)[2]
+        out = self.state(reload)[2]
+        if reload:  # CSV를 밖에서 고쳤을 수 있다 → 확정본 기준이 바뀌었으니 할 일도 다시 맞춘다
+            with self._write_lock:
+                self.sync_tasks()
+        return out
 
     def options(self) -> Dict[str, object]:
         out = views.scenario_options(self.state()[0])
@@ -261,13 +279,17 @@ class App:
         out: Dict[str, object] = {"impact": impact, "affects": affected, "count": len(done)}
         if dry_run:
             return out
+        new: Dict[str, int] = {}
         if done:
-            self.state(reload=True)
+            self._changed()
+            with self._write_lock:
+                new = self.sync_tasks()
             label = workspace.ROLES[role]
             first = workspace.describe({**done[0], "action": "set" if done[0]["field"] else ("add" if done[0]["new"] else "delete")})
             self.publish({"kind": "master", "role": role, "role_label": label,
                           "text": first + (f" 외 {len(done) - 1}건" if len(done) > 1 else ""),
-                          "affects": sorted({r for a in affected for r in a["roles"]})})
+                          "affects": sorted({r for a in affected for r in a["roles"]}), "tasks": new})
+        out["new_tasks"] = new
         out["view"] = self.master_data()
         return out
 
@@ -281,19 +303,125 @@ class App:
         role = str(body.get("role") or "")
         with self._write_lock:
             written = workspace.confirm(self.folder, role, str(body.get("reason") or ""))
-        self.state(reload=True)
+            self.state(reload=True)
+            new = self.sync_tasks()  # 확정본이 기준이 되므로 남은 제안은 자동 해소된다
         self.publish({"kind": "confirm", "role": role, "role_label": workspace.ROLES[role],
-                      "text": f"작업본을 확정본에 반영 ({', '.join(written)})", "affects": []})
+                      "text": f"작업본을 확정본에 반영 ({', '.join(written)})", "affects": [], "tasks": new})
         return {"written": written, "view": self.master_data()}
 
     def master_reset(self, body: Dict[str, object]) -> Dict[str, object]:
         role = str(body.get("role") or "")
         with self._write_lock:
             workspace.reset(self.folder, role, str(body.get("reason") or ""))
-        self.state(reload=True)
+            self.state(reload=True)
+            new = self.sync_tasks()
         self.publish({"kind": "reset", "role": role, "role_label": workspace.ROLES[role],
-                      "text": "작업본을 확정본 값으로 되돌림", "affects": []})
+                      "text": "작업본을 확정본 값으로 되돌림", "affects": [], "tasks": new})
         return {"view": self.master_data()}
+
+    # ---- 연동: 할 일 (제안 후 승인)
+
+    def sync_tasks(self) -> Dict[str, int]:
+        """작업본이 바뀔 때마다 확정본과 비교해 역할별 할 일을 다시 맞춘다. 반환: 역할별 새 할 일 수."""
+        if not workspace.exists(self.folder):
+            return {}
+        data = self.state()[0]
+        return workspace.sync_tasks(self.folder, linking.propose(data, self.confirmed()))
+
+    def task_list(self, body: Dict[str, object]) -> Dict[str, object]:
+        role = str(body.get("role") or "")
+        everything = bool(body.get("all"))
+        items = workspace.tasks(self.folder, None if everything else (role or None), open_only=not everything)
+        counts: Dict[str, int] = {}
+        for t in workspace.tasks(self.folder, open_only=True):
+            counts[str(t["role"])] = counts.get(str(t["role"]), 0) + 1
+        spec = {e["name"]: e for e in workspace.spec() if e["name"] in ("planned_dp", "planned_ds")}
+        return {"tasks": items, "counts": counts, "roles": workspace.ROLES, "spec": spec,
+                "workspace": {"exists": workspace.exists(self.folder), "version": workspace.version(self.folder)}}
+
+    def _own_task(self, body: Dict[str, object]) -> Tuple[str, Dict[str, object]]:
+        role = str(body.get("role") or "")
+        if role not in workspace.ROLES:
+            raise workspace.WorkspaceError("역할을 고르세요")
+        try:
+            tid = int(body.get("id") or 0)
+        except (TypeError, ValueError):
+            raise workspace.WorkspaceError("할 일 번호가 맞지 않습니다") from None
+        t = workspace.task(self.folder, tid)
+        if t["role"] != role:
+            raise workspace.WorkspaceError(f"이 할 일은 {t['role_label']}의 일입니다. 그 역할로 바꿔서 처리하세요")
+        if t["status"] != "open":
+            raise workspace.WorkspaceError(f"할 일 #{tid}는 이미 처리되었습니다 ({t['status_label']})")
+        return role, t
+
+    @staticmethod
+    def _reason(text: object, fallback: str) -> str:
+        r = " ".join(str(text or "").split()) or fallback
+        return r[:workspace.REASON_MAX]
+
+    def task_approve(self, body: Dict[str, object]) -> Dict[str, object]:
+        """제안을 작업본 계획에 반영한다. 제안이 없는 할 일(공급기획 조정·반려 건)은 '확인함'으로 닫는다."""
+        with self._write_lock:
+            role, t = self._own_task(body)
+            pr = t["proposal"]
+            reason = self._reason(body.get("reason"), f"할 일 #{t['id']} 승인: {t['title']}")
+            status, text = "noted", f"확인함 — {t['title']}"
+            if pr:
+                override = body.get("row")
+                if override is not None and not isinstance(override, dict):
+                    raise workspace.WorkspaceError("수정할 값 형식이 맞지 않습니다")
+                final = linking.apply_row(pr, {str(k): str(v) for k, v in (override or {}).items()})
+                status = "modified" if final != pr else "approved"
+                ch = workspace.Change(str(final["op"]), str(final["entity"]), str(final.get("item", "")))
+                if final["op"] == "add":
+                    row = dict(final["row"])
+                    key = workspace.ENTITIES[ch.entity].key[0]
+                    row[key] = workspace.next_batch_id(self.folder, ch.entity, "DP-W" if ch.entity == "planned_dp" else "DS-W")
+                    ch.row = row
+                done, _ = workspace.apply(self.folder, role, [ch], reason, check=self._check())
+                self._changed()
+                verb = "수정 후 승인" if status == "modified" else "승인"
+                text = f"{verb} — " + (workspace.describe({**done[0], "action": final["op"]}) if done else t["title"])
+            workspace.close_task(self.folder, int(t["id"]), status, role, reason if body.get("reason") else "")
+            new = self.sync_tasks()
+        self.publish({"kind": "task", "role": role, "role_label": workspace.ROLES[role], "text": text,
+                      "affects": [], "tasks": new})
+        return {"status": status, "new_tasks": new, **self.task_list({"role": role})}
+
+    def task_reject(self, body: Dict[str, object]) -> Dict[str, object]:
+        """반려: 사유를 남기고 공급기획에 조정 요청을 올린다. 같은 제안은 다시 올라오지 않는다."""
+        reason = " ".join(str(body.get("reason") or "").split())
+        if not reason:
+            raise workspace.WorkspaceError("반려 사유를 쓰세요 (공급기획이 조정할 때 봅니다)")
+        with self._write_lock:
+            role, t = self._own_task(body)
+            reason = reason[:workspace.REASON_MAX]
+            workspace.close_task(self.folder, int(t["id"]), "rejected", role, reason)
+            new: Dict[str, int] = {}
+            if role != "SUPPLY":
+                workspace.open_task(self.folder, "SUPPLY", "escalation", f"esc|{t['sig']}|{t['id']}",
+                                    f"[{t['role_label']} 반려] {t['title']}",
+                                    f"반려 사유: {reason}. 판매계획 조정·다른 Site/라인 배정·우선순위를 정해 주세요.")
+                new = {"SUPPLY": 1}
+            new_sync = self.sync_tasks()
+            for k, v in new_sync.items():
+                new[k] = new.get(k, 0) + v
+        self.publish({"kind": "task", "role": role, "role_label": workspace.ROLES[role],
+                      "text": f"반려 — {t['title']} ({reason})", "affects": ["공급기획"] if role != "SUPPLY" else [],
+                      "tasks": new})
+        return {"status": "rejected", "new_tasks": new, **self.task_list({"role": role})}
+
+    def acknowledge(self, body: Dict[str, object]) -> Dict[str, object]:
+        role = str(body.get("role") or "")
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not ids or len(ids) > 500:
+            raise workspace.WorkspaceError("확인할 알림이 없습니다")
+        try:
+            log_ids = [int(x) for x in ids]
+        except (TypeError, ValueError):
+            raise workspace.WorkspaceError("알림 번호가 맞지 않습니다") from None
+        workspace.ack(self.folder, role, log_ids)
+        return self.dashboard()
 
     def delete(self, body: Dict[str, object]) -> Dict[str, object]:
         sid = str(body.get("id") or "")
@@ -346,6 +474,10 @@ def make_handler(app: App) -> type:
                     self._json(HTTPStatus.OK, app.dashboard())
                 elif url.path == "/api/masterdata":
                     self._json(HTTPStatus.OK, app.master_data())
+                elif url.path == "/api/tasks":
+                    q = parse_qs(url.query)
+                    self._json(HTTPStatus.OK, app.task_list({"role": (q.get("role") or [""])[0],
+                                                             "all": (q.get("all") or [""])[0] == "1"}))
                 elif url.path == "/api/events":
                     self._events()
                 elif url.path == "/api/assumptions":
@@ -405,7 +537,10 @@ def make_handler(app: App) -> type:
                       "/api/masterdata/preview": app.master_preview,
                       "/api/masterdata/save": app.master_save,
                       "/api/masterdata/confirm": app.master_confirm,
-                      "/api/masterdata/reset": app.master_reset}.get(urlparse(self.path).path)
+                      "/api/masterdata/reset": app.master_reset,
+                      "/api/tasks/approve": app.task_approve,
+                      "/api/tasks/reject": app.task_reject,
+                      "/api/acks": app.acknowledge}.get(urlparse(self.path).path)
             if action is None:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
                 return
@@ -448,6 +583,7 @@ class Server(ThreadingHTTPServer):
 def make_server(folder: str, port: int = 8765) -> Tuple[Server, App]:
     app = App(folder)
     app.master()  # 시작할 때 한 번 읽어서 입력 오류를 바로 알린다
+    app.sync_tasks()  # 꺼져 있는 동안 CSV가 바뀌었을 수 있다
     server = Server(("127.0.0.1", port), make_handler(app))
     server.app = app
     return server, app
