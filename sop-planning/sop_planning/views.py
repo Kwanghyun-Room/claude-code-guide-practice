@@ -284,3 +284,136 @@ def scenario_view(data: PlanData, base: engine.Result, levers: List[Lever], ds_r
         "unconfirmed": [{"id": a.id, "name": a.name} for a in asm.unconfirmed(data.assumptions, types)],
         "notes": notes,
     }
+
+
+# ---------------------------------------------------------------- 시나리오 비교
+
+
+def lever_text(data: PlanData, lv: Lever) -> str:
+    """조건을 사람이 읽는 한 줄로."""
+    L = data.cal.label
+
+    def span() -> str:
+        a = L(lv.from_month) if lv.from_month else L(1)
+        b = L(lv.to_month) if lv.to_month else L(data.cal.months)
+        return a if a == b else f"{a}~{b[5:] if a[:4] == b[:4] else b}"
+
+    if lv.lever_type == "DEMAND":
+        target = "전체" if lv.target == "*" else lv.target
+        return f"{target} 판매계획 {(lv.value or 0):+g}% ({span()})"
+    if lv.lever_type == "DS_REJECT":
+        d = next((x for x in data.ds_batches if x.batch_id == lv.target), None)
+        return f"{lv.target} QA 미승인" + (f" ({d.product_id} {d.kg:g}kg, {L(d.approve_month)})" if d else "")
+    if lv.lever_type == "CAPACITY":
+        return f"{lv.target} 슬롯 +{_n(lv.value)}/월 ({span()})"
+    if lv.lever_type == "LICENSE":
+        site, _, sku = lv.target.partition(":")
+        return f"{site} {sku} 허가 취득 ({L(lv.from_month or 1)} 생산분부터)"
+    return f"{lv.lever_type} {lv.target}"
+
+
+def _n(v: object) -> str:
+    f = float(v or 0)  # type: ignore[arg-type]
+    return str(int(f)) if f == int(f) else f"{f:g}"
+
+
+def compare_view(
+    data: PlanData,
+    base: engine.Result,
+    items: List[Dict[str, object]],
+) -> Dict[str, object]:
+    """items: {"id", "name", "description", "ds_replan", "levers": List[Lever]} 목록. Base는 자동으로 첫 열."""
+    if not items:
+        raise ValueError("비교할 시나리오를 하나 이상 고르세요")
+    if len(items) > 8:
+        raise ValueError("한 번에 8개까지 비교합니다")
+    cal = data.cal
+    L = cal.label
+    H = cal.months
+    results = [
+        engine.run_scenario(data, it["levers"], ds_replan=bool(it["ds_replan"]),  # type: ignore[arg-type]
+                            scenario_id=str(it["id"]), name=str(it["name"]), base=base)
+        for it in items
+    ]
+    cols = [{"id": "BASE", "name": "Base", "description": "현업 확정 DP·DS 계획", "conditions": []}] + [
+        {"id": it["id"], "name": it["name"], "description": it.get("description", ""),
+         "conditions": [lever_text(data, lv) for lv in it["levers"]]  # type: ignore[union-attr]
+         + ([] if it["ds_replan"] else ["DS 회복 착수 안 함"])}
+        for it in items
+    ]
+    every = [base] + results
+
+    kpi = []
+    for key, label, fmt, worse in report.KPIS:
+        vals = [r.kpi[key] for r in every]
+        if key == "first_unmet_month":
+            texts = [L(int(v)) if v else "없음" for v in vals]
+            score = [v or 10**6 for v in vals]  # 미충족이 없거나 늦게 시작할수록 좋다
+            direction = -1  # 값이 클수록 좋다
+        else:
+            texts = [fmt(v) for v in vals]
+            score = vals
+            direction = worse
+        cells = []
+        for i, v in enumerate(vals):
+            cls = ""
+            if i and direction:
+                d = (score[i] - score[0]) * direction
+                if not (isinstance(d, float) and math.isnan(d)):
+                    cls = "bad" if d > 1e-9 else "good" if d < -1e-9 else ""
+            cells.append({"text": texts[i], "cls": cls})
+        if direction and len(results) > 1:  # 시나리오 중 가장 좋은 값 (모두 같거나 Base보다 나쁘면 표시 안 함)
+            sc = [score[i] * direction for i in range(1, len(every))]
+            if max(sc) - min(sc) > 1e-9:
+                best = min(sc)
+                for i in range(1, len(every)):
+                    if abs(score[i] * direction - best) <= 1e-9 and cells[i]["cls"] != "bad":  # Base보다 나쁘면 ★ 없음
+                        cells[i]["best"] = True
+        kpi.append({"label": label.strip(), "cells": cells})
+
+    backlog = data.options.unmet_policy == "backlog"
+    skus = []
+    for sku in data.skus.values():
+        row = []
+        for r in every:
+            rows = [x for x in r.sku_rows if x.sku_id == sku.sku_id]
+            total = rows[-1].unmet if backlog else sum(x.unmet for x in rows)
+            first = next((x.month for x in rows if x.unmet > 1e-9), 0)
+            row.append({"unmet": round(total), "first": L(first) if first else ""})
+        if any(c["unmet"] or c["first"] for c in row):
+            skus.append({"sku_id": sku.sku_id, "grade": sku.grade, "cells": row})
+
+    sites = []
+    for s in sorted(data.sites.values(), key=lambda x: (x.priority, x.site_id)):
+        row = []
+        for r in every:
+            add = sum(1 for b in r.dp_batches if b.status == "added" and b.site_id == s.site_id)
+            can = sum(1 for b in r.dp_batches if b.status == "cancelled" and b.site_id == s.site_id)
+            lock = sum(1 for b in r.dp_batches if b.status == "cancelled" and b.site_id == s.site_id
+                       and b.prod_month <= s.lock_months)
+            row.append({"added": add, "cancelled": can, "locked": lock})
+        sites.append({"site_id": s.site_id, "type": s.type, "cells": row})
+
+    ds = []
+    for pid in data.products:
+        row = []
+        for r in every:
+            rr = [x for x in r.ds_rows if x.product_id == pid]
+            low = min(rr, key=lambda x: x.end)
+            row.append({"min_kg": round(low.end, 1), "month": L(low.month),
+                        "negative": sum(1 for x in rr if x.end < -1e-9)})
+        ds.append({"product_id": pid, "cells": row})
+
+    types = {lv.lever_type for it in items for lv in it["levers"]}  # type: ignore[union-attr]
+    if types & MASTER_LEVERS:
+        types.add("DEMAND")
+    return {
+        "columns": cols,
+        "kpi": kpi,
+        "skus": skus,
+        "sites": sites,
+        "ds": ds,
+        "unmet_label": "기말 이월" if backlog else "기간 손실 합계",
+        "horizon_end": L(H),
+        "unconfirmed": [{"id": a.id, "name": a.name} for a in asm.unconfirmed(data.assumptions, types)],
+    }

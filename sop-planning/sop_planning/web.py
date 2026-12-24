@@ -15,10 +15,10 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, Optional, Tuple
-from urllib.parse import urlparse
+from typing import Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
 
-from . import engine, loader, store, views
+from . import checks, engine, loader, report, store, views
 from .model import PlanData
 
 STATIC = Path(__file__).resolve().parent / "web"
@@ -71,6 +71,47 @@ class App:
         self.state(reload=True)
         return {"saved": sid.strip(), "options": self.options()}
 
+    def _saved_ids(self, data: PlanData, ids: object) -> List[str]:
+        if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+            raise ValueError("시나리오 ID 목록 형식이 맞지 않습니다")
+        known = set(data.scenarios) | {lv.scenario_id for lv in data.levers}
+        out: List[str] = []
+        for sid in ids:
+            if sid not in known:
+                raise ValueError(f"저장된 시나리오에 {sid}가 없습니다. 새로 읽기 후 다시 고르세요")
+            if sid not in out:
+                out.append(sid)
+        return out
+
+    def compare(self, body: Dict[str, object]) -> Dict[str, object]:
+        """저장된 시나리오 여러 개 (+ 시나리오 탭의 현재 조합)를 Base와 나란히 계산한다."""
+        data, base, _ = self.state()
+        items: List[Dict[str, object]] = []
+        for sid in self._saved_ids(data, body.get("ids", [])):
+            sc = data.scenarios.get(sid)
+            items.append({"id": sid, "name": sc.name if sc else sid, "description": sc.description if sc else "",
+                          "ds_replan": sc.ds_replan if sc else False,
+                          "levers": [lv for lv in data.levers if lv.scenario_id == sid]})
+        cur = body.get("current")
+        if cur:
+            if not isinstance(cur, dict):
+                raise ValueError("현재 조합 형식이 맞지 않습니다")
+            items.append({"id": "CURRENT", "name": str(cur.get("name") or "현재 조합 (저장 안 됨)")[:60],
+                          "description": "시나리오 탭에서 만든 조합", "ds_replan": bool(cur.get("ds_replan")),
+                          "levers": views.parse_levers(data, cur.get("levers", []))})
+        return views.compare_view(data, base, items)
+
+    def report_html(self, ids: List[str]) -> str:
+        """저장된 시나리오로 CLI report와 같은 HTML 보고서를 만든다."""
+        data, base, _ = self.state()
+        ids = self._saved_ids(data, ids)
+        if not ids:
+            raise ValueError("보고서에 넣을 시나리오를 하나 이상 고르세요")
+        if len(ids) > 8:
+            raise ValueError("한 번에 8개까지 넣을 수 있습니다")
+        results = [engine.run_named(data, sid, base) for sid in ids]
+        return report.build_html(data, base, results, checks.l1_check(data, base), self.folder)
+
     def delete(self, body: Dict[str, object]) -> Dict[str, object]:
         sid = str(body.get("id") or "")
         with self._write_lock:
@@ -118,16 +159,30 @@ def make_handler(app: App) -> type:
                     self._json(HTTPStatus.OK, app.master(reload="reload=1" in url.query))
                 elif url.path == "/api/scenario/options":
                     self._json(HTTPStatus.OK, app.options())
+                elif url.path == "/api/report":
+                    ids = [x for x in ",".join(parse_qs(url.query).get("ids", [])).split(",") if x]
+                    body = app.report_html(ids).encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Content-Disposition", 'attachment; filename="sop_report.html"')
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(body)
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
             except loader.InputError as e:
                 self._json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(e)})
+            except ValueError as e:
+                self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
 
         def do_POST(self) -> None:  # noqa: N802
             if not self._local():
                 return
             action = {"/api/scenario/run": app.run, "/api/scenario/save": app.save,
-                      "/api/scenario/delete": app.delete}.get(urlparse(self.path).path)
+                      "/api/scenario/delete": app.delete,
+                      "/api/scenario/compare": app.compare}.get(urlparse(self.path).path)
             if action is None:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
                 return
