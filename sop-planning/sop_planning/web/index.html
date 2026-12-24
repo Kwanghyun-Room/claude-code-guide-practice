@@ -20,6 +20,7 @@ header h1{font-size:18px;margin:0}
 .tabs small{font-size:11px;margin-left:4px}
 .btn{border:1px solid var(--acc);color:var(--acc);background:var(--panel);border-radius:6px;padding:5px 12px;font:inherit;cursor:pointer}
 .btn:hover{background:var(--accs)}
+.btn:disabled{opacity:.45;cursor:default}.btn:disabled:hover{background:var(--panel)}
 main{max-width:1240px;margin:0 auto;padding:24px 28px 60px}
 section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px 20px;margin:0 0 18px}
 h2{font-size:16px;margin:0 0 4px}
@@ -82,7 +83,7 @@ ul.find{margin:0;padding:0;list-style:none}ul.find li{padding:5px 0;border-botto
 .adds button{border:1px dashed var(--acc);background:var(--panel);color:var(--acc);border-radius:6px;padding:4px 9px;font:inherit;font-size:12px;cursor:pointer}
 .chk{display:flex!important;gap:6px;align-items:center;color:var(--ink)!important;font-size:13px!important;margin:12px 0!important}
 .btn.primary{background:var(--acc);color:#fff;width:100%;padding:8px;font-weight:600}
-.btn.primary:hover{background:#0b5a57}
+.btn.primary:hover{background:#0b5a57}.btn.primary:disabled:hover{background:var(--acc)}
 .savebox{border-top:1px solid var(--line);margin-top:16px;padding-top:6px}
 .savebox h3{margin:8px 0 0;font-size:14px;color:var(--ink)}
 .savebox .row{display:grid;grid-template-columns:90px 1fr;gap:8px}
@@ -116,6 +117,24 @@ table.cmp td.best{background:var(--goods)}
 table.cmp td.best::after{content:" ★";color:var(--good);font-size:11px}
 table.cmp td.sub{color:var(--sub);padding-left:22px}
 table.cmp td small{color:var(--sub);font-weight:400;margin-left:4px}
+table.asm td{text-align:left;vertical-align:top;white-space:normal}
+table.asm td.id{white-space:nowrap;font-weight:600}
+table.asm td small{display:block;color:var(--sub);font-size:11px}
+table.asm select,table.asm input{font:inherit;font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:5px;background:#fff;color:var(--ink);max-width:100%}
+table.asm input.note{width:100%;min-width:180px}
+table.asm input[type=number]{width:80px}
+table.asm .dirty{border-color:var(--warn);background:var(--warns)}
+table.asm tr.confirmed td{color:var(--sub)}
+table.asm td.val{min-width:150px}
+.lvl{display:inline-block;font-size:11px;padding:0 7px;border-radius:999px;background:var(--mute);color:var(--sub)}
+.lvl.큼{background:var(--bads);color:var(--bad);font-weight:600}.lvl.있음{background:var(--warns);color:var(--warn)}
+.tries{margin:3px 0 0;padding:0;list-style:none;font-size:11px;color:var(--sub)}
+.tries li{cursor:pointer}.tries li:hover{color:var(--acc);text-decoration:underline}
+.st-확정{color:var(--good)}.st-현업{color:var(--acc)}
+.savebar{position:sticky;bottom:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 16px;display:flex;gap:10px;align-items:center;box-shadow:0 -4px 12px rgba(0,0,0,.06);margin:0 0 18px}
+.savebar .btn.primary{width:auto;padding:6px 18px}
+ol.ask{margin:6px 0 0;padding-left:20px}ol.ask li{padding:3px 0}
+td.chg{font-weight:600}td.chg.bad{color:var(--bad)}td.chg.good{color:var(--good)}
 </style>
 </head>
 <body>
@@ -127,7 +146,7 @@ table.cmp td small{color:var(--sub);font-weight:400;margin-left:4px}
     <button class="on" data-tab="master">기준정보·제약</button>
     <button data-tab="scenario">시나리오</button>
     <button data-tab="compare">비교</button>
-    <button disabled>가정 관리<small>다음 단계</small></button>
+    <button data-tab="assumptions">가정 관리</button>
   </nav>
 </header>
 <main>
@@ -163,6 +182,7 @@ table.cmp td small{color:var(--sub);font-weight:400;margin-left:4px}
       <div id="result"><section><p class="placeholder">왼쪽에서 조건을 고르고 <b>계산</b>을 누르세요.<br>저장된 시나리오를 불러와서 고쳐 써도 됩니다.</p></section></div>
     </div>
   </div>
+  <div id="pane-assumptions" class="hidden"><p class="placeholder">불러오는 중…</p></div>
   <div id="pane-compare" class="hidden">
     <section>
       <h2>시나리오 비교</h2>
@@ -184,6 +204,7 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 const fmt = n => Number(n).toLocaleString("ko-KR", {maximumFractionDigits: 2});
 const short = m => m.slice(2).replace("-", ".");  // 2027-04 → 27.04
+const card = (k, v, cls = "", sub = "") => `<div class="card ${cls}"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>`;
 
 async function load(reload) {
   $("#pane-master").innerHTML = '<p class="placeholder">불러오는 중…</p>';
@@ -193,11 +214,12 @@ async function load(reload) {
     if (!r.ok) throw new Error(d.error || r.statusText);
     render(d);
     await loadOptions();
+    if (location.hash === "#assumptions") showTab("assumptions");
   } catch (e) {
     $("#pane-master").innerHTML = `<div class="err">입력 데이터를 읽지 못했습니다.\n${esc(e.message)}</div>`;
   }
 }
-$("#reload").onclick = () => load(true);
+$("#reload").onclick = () => { AS = null; edits = {}; load(true).then(() => { if (!$("#pane-assumptions").classList.contains("hidden")) loadAssumptions(); }); };
 
 function render(d) {
   $("#folder").textContent = d.folder;
@@ -208,14 +230,13 @@ function render(d) {
 function summary(d) {
   const s = d.summary;
   const l1 = s.l1_errors ? ["bad", `오류 ${s.l1_errors}`] : s.l1_warnings ? ["warn", `경고 ${s.l1_warnings}`] : ["good", "통과"];
-  const card = (k, v, cls = "", sub = "") => `<div class="card ${cls}"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>`;
   return `<div class="cards">
     ${card("계획 기간", `${d.months.length}개월`, "", s.period)}
     ${card("UDP SKU", s.skus)}
     ${card("DP Site / DS 라인", `${s.sites} / ${s.lines}`)}
     ${card("Base 계획 배치 (DP / DS)", `${s.dp_batches} / ${s.ds_batches}`)}
     ${card("L1 검증", l1[1], l1[0])}
-    ${card("현업 미확인 가정", `${s.unconfirmed}건`, s.unconfirmed ? "warn" : "good")}
+    <div class="go" data-goto="assumptions" title="가정 관리 탭에서 상태를 바꿉니다">${card("현업 미확인 가정", `${s.unconfirmed}건`, s.unconfirmed ? "warn" : "good")}</div>
   </div>`;
 }
 
@@ -312,6 +333,8 @@ function showTab(name) {
   $("#pane-master").classList.toggle("hidden", name !== "master");
   $("#pane-scenario").classList.toggle("hidden", name !== "scenario");
   $("#pane-compare").classList.toggle("hidden", name !== "compare");
+  $("#pane-assumptions").classList.toggle("hidden", name !== "assumptions");
+  if (name === "assumptions" && !AS) loadAssumptions();
   if (name === "compare" && OPT) renderPicker();
   window.scrollTo(0, 0);
 }
@@ -377,6 +400,7 @@ $("#save").onclick = async () => {
     OPT = d.options;
     fillPresets(d.saved);
     renderPicker();
+    AS = null;  // 가정 탭의 영향 계산은 저장된 시나리오를 쓰므로 다시 받는다
     svMsg(`${d.saved} 저장했습니다 (scenarios.csv, levers.csv). 이전 파일은 .bak으로 남겼습니다.`, "ok");
   } catch (e) { svMsg(e.message, "err"); }
 };
@@ -390,6 +414,7 @@ $("#del").onclick = async () => {
     OPT = d.options;
     fillPresets("");
     renderPicker();
+    AS = null;
     svMsg(`${d.deleted} 삭제했습니다. 화면의 조건은 그대로 남아 있어서 다른 ID로 다시 저장할 수 있습니다.`, "ok");
   } catch (e) { svMsg(e.message, "err"); }
 };
@@ -632,6 +657,156 @@ $("#cmp-result").addEventListener("click", e => {
   $("#preset").value = a.dataset.open;
   $("#preset").onchange();
 });
+
+// ---------------------------------------------------------------- 가정 관리
+let AS = null;      // 서버가 준 가정 화면 데이터
+let edits = {};     // id → {status, value, note} 중 바꾼 것
+let onlyOpen = false;
+let previewTimer = null;
+
+document.addEventListener("click", e => {
+  const g = e.target.closest("[data-goto]");
+  if (g) showTab(g.dataset.goto);
+});
+
+async function loadAssumptions() {
+  const pane = $("#pane-assumptions");
+  try {
+    const r = await fetch("/api/assumptions");
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    AS = d;
+    renderAssumptions();
+  } catch (e) {
+    pane.innerHTML = `<div class="err">가정을 읽지 못했습니다.\n${esc(e.message)}</div>`;
+  }
+}
+
+const cur = (row, k) => (edits[row.id] && k in edits[row.id]) ? edits[row.id][k] : row[k];
+const dirty = (row, k) => edits[row.id] && k in edits[row.id] && edits[row.id][k] !== row[k];
+const nChanged = () => AS.rows.filter(r => ["status", "value", "note"].some(k => dirty(r, k))).length;
+const valueEdits = () => Object.fromEntries(AS.rows.filter(r => dirty(r, "value")).map(r => [r.id, edits[r.id].value]));
+
+function valueInput(r) {
+  const v = cur(r, "value"), cls = dirty(r, "value") ? "dirty" : "", inp = r.input;
+  if (!inp) return `${esc(r.value)}`;
+  if (inp.type === "select") return `<select class="${cls}" data-a="${esc(r.id)}" data-f="value">${
+    inp.choices.map(([k, t]) => `<option value="${esc(k)}"${k === v ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+  if (inp.type === "number") return `<input type="number" class="${cls}" data-a="${esc(r.id)}" data-f="value" value="${esc(v)}" min="${esc(inp.min)}" step="${esc(inp.step)}"> ${esc(inp.unit || "")}`;
+  return `<input type="text" class="${cls}" data-a="${esc(r.id)}" data-f="value" value="${esc(v)}" placeholder="${esc(inp.placeholder || "")}" maxlength="40">`;
+}
+
+function renderAssumptions() {
+  const d = AS, c = d.counts;
+  const ask = d.ask_first.length
+    ? `<h3>현업에 먼저 물어볼 가정</h3><p class="note">아직 확정되지 않았고, 값이 바뀌면 결과가 실제로 달라지는 순서입니다.</p><ol class="ask">${
+        d.ask_first.map(a => `<li><span class="lvl ${esc(a.level)}">영향 ${esc(a.level)}</span> <b>${esc(a.id)}</b> ${esc(a.name)} — ${esc(a.text)}</li>`).join("")}</ol>`
+    : `<p class="note ok">영향이 있는 미확인 옵션 가정이 없습니다.</p>`;
+  const rows = d.rows.filter(r => !onlyOpen || r.status !== "확정" || dirty(r, "status")).map(r => {
+    const im = r.impact;
+    const tries = (im.tries || []).map(t => `<li data-a="${esc(r.id)}" data-try="${esc(t.value)}" title="이 값으로 바꿔 미리 봅니다">${esc(t.value)}일 때: ${esc(t.text)}</li>`).join("");
+    return `<tr class="${r.status === "확정" ? "confirmed" : ""}">
+      <td class="id">${esc(r.id)}</td>
+      <td>${esc(r.name)}<small>${esc(r.kind)}${r.key ? ` · ${esc(r.key)}` : ""}</small></td>
+      <td class="val">${valueInput(r)}</td>
+      <td><select class="${dirty(r, "status") ? "dirty" : ""}" data-a="${esc(r.id)}" data-f="status">${
+        d.statuses.map(st => `<option${st === cur(r, "status") ? " selected" : ""}>${esc(st)}</option>`).join("")}</select></td>
+      <td>${esc(r.applies_text)}</td>
+      <td>${im.level && im.level !== "-" ? `<span class="lvl ${esc(im.level)}">${esc(im.level)}</span>` : ""}${tries ? `<ul class="tries">${tries}</ul>` : im.text ? `<small>${esc(im.text)}</small>` : ""}</td>
+      <td><input type="text" class="note ${dirty(r, "note") ? "dirty" : ""}" data-a="${esc(r.id)}" data-f="note" value="${esc(cur(r, "note"))}" maxlength="200"></td>
+    </tr>`;
+  }).join("");
+  const n = nChanged(), hasVal = Object.keys(valueEdits()).length;
+  $("#pane-assumptions").innerHTML = `
+    <div class="cards">
+      ${card("확정", `${c["확정"]}건`, c["확정"] === d.rows.length ? "good" : "")}
+      ${card("현업 확인 중", `${c["현업 확인"]}건`, "")}
+      ${card("제안 (PoC팀 기본값)", `${c["제안"]}건`, c["제안"] ? "warn" : "")}
+      ${card("출처", d.source.startsWith("assumptions") ? "assumptions.csv" : "내부 기본값", "", d.source.startsWith("assumptions") ? "입력 폴더" : "저장하면 파일을 만듭니다")}
+    </div>
+    <section>${ask}</section>
+    <section>
+      <h2>가정 목록</h2>
+      <p class="lead">상태는 <b>제안</b>(PoC팀이 정한 기본값) → <b>현업 확인</b>(현업에 물어본 중) → <b>확정</b>(현업이 맞다고 함) 순서로 바꿉니다. 확정이 아닌 가정은 보고서와 시나리오 결과에 "현업 미확인"으로 표시됩니다.</p>
+      <label class="chk"><input type="checkbox" id="as-open"${onlyOpen ? " checked" : ""}> 확정 안 된 것만 보기</label>
+      <div class="scroll"><table class="asm"><thead><tr><th>ID</th><th style="text-align:left">가정</th><th style="text-align:left">값</th><th style="text-align:left">상태</th><th style="text-align:left">적용 범위</th><th style="text-align:left">영향 (다른 값일 때)</th><th style="text-align:left">비고</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="note"><b>옵션</b> 가정은 값을 바꾸면 계산이 바뀝니다. <b>기록</b> 가정의 값은 입력 파일(products.csv 등)이나 모델 구조에서 정해져서, 상태와 비고만 관리합니다.
+        영향 칸은 Base와 저장된 시나리오 ${d.scenarios.length}개를 다른 값으로 다시 계산한 결과입니다. 줄을 누르면 그 값으로 미리 봅니다.</p>
+    </section>
+    <div class="savebar">
+      <span>${n ? `바꾼 가정 <b>${n}</b>건` : "바꾼 것 없음"}</span>
+      <button class="btn primary" id="as-save"${n ? "" : " disabled"}>assumptions.csv에 저장</button>
+      <button class="btn" id="as-undo"${n ? "" : " disabled"}>되돌리기</button>
+      <span class="note" id="as-msg"></span>
+    </div>
+    <div id="as-preview">${hasVal ? `<section><p class="placeholder">계산 중…</p></section>` : ""}</div>`;
+  if (hasVal) schedulePreview();
+}
+
+function asMsg(text, cls) { const el = $("#as-msg"); if (el) { el.textContent = text; el.className = "note " + (cls || ""); } }
+
+function setEdit(id, f, v) {
+  const row = AS.rows.find(r => r.id === id);
+  edits[id] = edits[id] || {};
+  if (v === row[f]) delete edits[id][f]; else edits[id][f] = v;
+  if (!Object.keys(edits[id]).length) delete edits[id];
+}
+
+$("#pane-assumptions").addEventListener("change", e => {
+  const t = e.target;
+  if (t.id === "as-open") { onlyOpen = t.checked; renderAssumptions(); return; }
+  if (!t.dataset.a) return;
+  setEdit(t.dataset.a, t.dataset.f, t.value.trim());
+  renderAssumptions();
+});
+$("#pane-assumptions").addEventListener("click", async e => {
+  const t = e.target;
+  if (t.dataset.try !== undefined) { setEdit(t.dataset.a, "value", t.dataset.try); renderAssumptions(); return; }
+  if (t.id === "as-undo") { edits = {}; renderAssumptions(); return; }
+  if (t.id === "as-save") {
+    const changes = AS.rows.filter(r => edits[r.id]).map(r => ({id: r.id, status: cur(r, "status"), value: cur(r, "value"), note: cur(r, "note")}));
+    const vals = Object.keys(valueEdits());
+    if (vals.length && !confirm(`계산 옵션 ${vals.join(", ")}의 값이 바뀝니다. 저장하면 Base와 모든 시나리오 계산이 새 값으로 바뀝니다.\n저장할까요? (이전 파일은 .bak으로 남습니다)`)) return;
+    try {
+      const {r, d} = await post("/api/assumptions/save", {changes});
+      if (!r.ok) throw new Error(d.error || r.statusText);
+      AS = d.view; edits = {};
+      renderAssumptions();
+      asMsg(d.saved.length ? `${d.saved.join(", ")} 저장했습니다. 이전 파일은 assumptions.csv.bak으로 남겼습니다.` : "바뀐 것이 없어 저장하지 않았습니다.", "ok");
+      const m = await fetch("/api/master");  // 기준정보 탭의 미확인 건수 갱신
+      if (m.ok) render(await m.json());
+    } catch (err) { asMsg(err.message, "err"); }
+  }
+});
+
+function schedulePreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(runPreview, 250);
+}
+
+async function runPreview() {
+  const box = $("#as-preview"), values = valueEdits();
+  if (!box || !Object.keys(values).length) return;
+  try {
+    const {r, d} = await post("/api/assumptions/preview", {values});
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    box.innerHTML = previewHTML(d, values);
+  } catch (e) {
+    box.innerHTML = `<div class="err">미리 보지 못했습니다.\n${esc(e.message)}</div>`;
+  }
+}
+
+function previewHTML(d, values) {
+  const what = Object.entries(values).map(([k, v]) => `${k} = ${v}`).join(", ");
+  const notes = d.notes.map(n => `<div class="banner">${esc(n)}</div>`).join("");
+  const l2 = d.l2 ? `<p class="note">L2 검증 (expected_base.csv ${fmt(d.l2.cells)}셀): 차이 ${d.l2.now}건 → <b class="${d.l2.new > d.l2.now ? "bad" : ""}">${d.l2.new}건</b></p>` : "";
+  const rows = d.rows.map(r => `<tr><td>${esc(r.id === "BASE" ? "Base" : r.id + " · " + r.name)}</td>${
+    r.cells.map(c => c.changed ? `<td class="chg ${c.worse === true ? "bad" : c.worse === false ? "good" : ""}">${esc(c.now)} → ${esc(c.new)}</td>` : `<td>${esc(c.now)}</td>`).join("")}</tr>`).join("");
+  return `<section><h2>저장 전 미리 보기 · ${esc(what)}</h2>${notes}
+    <p class="lead">${d.changed ? `영향 <span class="lvl ${esc(d.level)}">${esc(d.level)}</span> — 충족률이 최대 ${esc(d.max_pp)}%p 바뀝니다.` : "이 값으로 바꿔도 Base와 저장된 시나리오 결과가 그대로입니다."}</p>
+    <div class="scroll"><table><thead><tr><th>계산</th>${d.labels.map(l => `<th>${esc(l)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="note">"지금 → 바꾼 값". 빨강은 나빠짐, 초록은 좋아짐입니다. 저장하기 전에는 파일과 다른 탭의 계산이 바뀌지 않습니다.</p>${l2}</section>`;
+}
 
 load(false);
 </script>

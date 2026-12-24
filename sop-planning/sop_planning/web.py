@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from . import checks, engine, loader, report, store, views
+from . import checks, engine, loader, report, sensitivity, store, views
 from .model import PlanData
 
 STATIC = Path(__file__).resolve().parent / "web"
@@ -112,6 +112,28 @@ class App:
         results = [engine.run_named(data, sid, base) for sid in ids]
         return report.build_html(data, base, results, checks.l1_check(data, base), self.folder)
 
+    def assumptions(self) -> Dict[str, object]:
+        return views.assumption_view(self.state()[0], self.folder)
+
+    def preview_assumptions(self, body: Dict[str, object]) -> Dict[str, object]:
+        """저장하지 않고, 가정 값을 바꾸면 Base·저장된 시나리오가 어떻게 바뀌는지 본다."""
+        data = self.state()[0]
+        values = body.get("values")
+        if not isinstance(values, dict) or not values:
+            raise ValueError("바꿔 볼 가정 값을 하나 이상 보내세요")
+        new = sensitivity.with_values(data, {str(k): str(v) for k, v in values.items()})
+        return sensitivity.compare(data, new, self.folder)
+
+    def save_assumptions(self, body: Dict[str, object]) -> Dict[str, object]:
+        data = self.state()[0]
+        changes = body.get("changes")
+        if not isinstance(changes, list) or not all(isinstance(c, dict) for c in changes):
+            raise ValueError("바꾼 가정 목록 형식이 맞지 않습니다")
+        with self._write_lock:
+            saved = store.save_assumptions(self.folder, data.assumptions, changes)
+        self.state(reload=True)
+        return {"saved": saved, "view": self.assumptions()}
+
     def delete(self, body: Dict[str, object]) -> Dict[str, object]:
         sid = str(body.get("id") or "")
         with self._write_lock:
@@ -159,6 +181,8 @@ def make_handler(app: App) -> type:
                     self._json(HTTPStatus.OK, app.master(reload="reload=1" in url.query))
                 elif url.path == "/api/scenario/options":
                     self._json(HTTPStatus.OK, app.options())
+                elif url.path == "/api/assumptions":
+                    self._json(HTTPStatus.OK, app.assumptions())
                 elif url.path == "/api/report":
                     ids = [x for x in ",".join(parse_qs(url.query).get("ids", [])).split(",") if x]
                     body = app.report_html(ids).encode("utf-8")
@@ -182,7 +206,9 @@ def make_handler(app: App) -> type:
                 return
             action = {"/api/scenario/run": app.run, "/api/scenario/save": app.save,
                       "/api/scenario/delete": app.delete,
-                      "/api/scenario/compare": app.compare}.get(urlparse(self.path).path)
+                      "/api/scenario/compare": app.compare,
+                      "/api/assumptions/preview": app.preview_assumptions,
+                      "/api/assumptions/save": app.save_assumptions}.get(urlparse(self.path).path)
             if action is None:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
                 return
