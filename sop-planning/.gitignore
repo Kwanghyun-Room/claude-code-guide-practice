@@ -14,3 +14,7 @@ __pycache__/
 # 시나리오 저장 시 남는 백업·임시 파일
 *.bak
 .*.tmp
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
