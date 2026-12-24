@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
 
-from . import engine, loader, views
+from . import engine, loader, store, views
 from .model import PlanData
 
 STATIC = Path(__file__).resolve().parent / "web"
@@ -33,6 +33,7 @@ class App:
     def __init__(self, folder: str) -> None:
         self.folder = folder
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()  # 저장·삭제가 겹치지 않게
         self._state: Optional[Tuple[PlanData, engine.Result, Dict[str, object]]] = None
 
     def state(self, reload: bool = False) -> Tuple[PlanData, engine.Result, Dict[str, object]]:
@@ -45,6 +46,37 @@ class App:
 
     def master(self, reload: bool = False) -> Dict[str, object]:
         return self.state(reload)[2]
+
+    def options(self) -> Dict[str, object]:
+        out = views.scenario_options(self.state()[0])
+        out["next_id"] = store.next_id(self.folder)
+        return out
+
+    # ---- 화면의 POST 요청 (body = JSON dict)
+
+    def run(self, body: Dict[str, object]) -> Dict[str, object]:
+        data, base, _ = self.state()
+        levers = views.parse_levers(data, body.get("levers", []))
+        name = str(body.get("name") or "사용자 조합")[:60]
+        return views.scenario_view(data, base, levers, bool(body.get("ds_replan")), name)
+
+    def save(self, body: Dict[str, object]) -> Dict[str, object]:
+        data, base, _ = self.state()
+        levers = views.parse_levers(data, body.get("levers", []))
+        engine.run_scenario(data, levers, base=base)  # 없는 배치·Site 같은 조건은 파일에 쓰기 전에 걸러낸다
+        sid = str(body.get("id") or "")
+        with self._write_lock:
+            store.save(self.folder, data.cal, sid, str(body.get("name") or ""), str(body.get("description") or ""),
+                       bool(body.get("ds_replan")), levers, overwrite=bool(body.get("overwrite")))
+        self.state(reload=True)
+        return {"saved": sid.strip(), "options": self.options()}
+
+    def delete(self, body: Dict[str, object]) -> Dict[str, object]:
+        sid = str(body.get("id") or "")
+        with self._write_lock:
+            store.delete(self.folder, sid)
+        self.state(reload=True)
+        return {"deleted": sid.strip(), "options": self.options()}
 
 
 def make_handler(app: App) -> type:
@@ -85,7 +117,7 @@ def make_handler(app: App) -> type:
                 elif url.path == "/api/master":
                     self._json(HTTPStatus.OK, app.master(reload="reload=1" in url.query))
                 elif url.path == "/api/scenario/options":
-                    self._json(HTTPStatus.OK, views.scenario_options(app.state()[0]))
+                    self._json(HTTPStatus.OK, app.options())
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
             except loader.InputError as e:
@@ -94,7 +126,9 @@ def make_handler(app: App) -> type:
         def do_POST(self) -> None:  # noqa: N802
             if not self._local():
                 return
-            if urlparse(self.path).path != "/api/scenario/run":
+            action = {"/api/scenario/run": app.run, "/api/scenario/save": app.save,
+                      "/api/scenario/delete": app.delete}.get(urlparse(self.path).path)
+            if action is None:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
                 return
             if not (self.headers.get("Content-Type") or "").startswith("application/json"):
@@ -108,10 +142,12 @@ def make_handler(app: App) -> type:
                 body = json.loads(self.rfile.read(n))
                 if not isinstance(body, dict):
                     raise ValueError("요청 형식이 맞지 않습니다")
-                data, base, _ = app.state()
-                levers = views.parse_levers(data, body.get("levers", []))
-                name = str(body.get("name") or "사용자 조합")[:60]
-                self._json(HTTPStatus.OK, views.scenario_view(data, base, levers, bool(body.get("ds_replan")), name))
+                self._json(HTTPStatus.OK, action(body))
+            except store.Exists as e:
+                self._json(HTTPStatus.CONFLICT, {"error": str(e), "exists": True})
+            except OSError as e:
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
+                           {"error": f"파일을 쓸 수 없습니다. Excel 등에서 열려 있으면 닫고 다시 시도하세요 ({e})"})
             except loader.InputError as e:
                 self._json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(e)})
             except ValueError as e:  # json 오류 포함
