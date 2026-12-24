@@ -1,4 +1,4 @@
-"""CSV 폴더를 읽어 PlanData를 만든다.
+"""CSV 폴더를 읽어 PlanData를 만든다. 기본정보는 작업본(workspace)을 대신 넣을 수 있다.
 
 현업 Excel을 CSV로 저장해 그대로 넣을 수 있도록, 값이 비어 있으면 기준정보로 채운다.
 - planned_dp_batches.supply_month 비어 있음 → prod_month + Site dp_lt
@@ -50,7 +50,7 @@ class InputError(ValueError):
     pass
 
 
-def _rows(folder: Path, key: str) -> List[Dict[str, str]]:
+def _file_rows(folder: Path, key: str) -> List[Dict[str, str]]:
     path = folder / FILES[key]
     if not path.exists():
         if key in OPTIONAL:
@@ -81,8 +81,17 @@ def _opt(row: Dict[str, str], key: str) -> Optional[str]:
     return v if v else None
 
 
-def load(folder: str | Path) -> PlanData:
+MasterRows = Dict[str, List[Dict[str, str]]]
+
+
+def load(folder: str | Path, master: Optional[MasterRows] = None) -> PlanData:
+    """master: 기본정보 작업본 행 (workspace.rows). 주면 그 항목은 CSV 대신 이것을 쓴다."""
     folder = Path(folder)
+
+    def _rows(folder: Path, key: str) -> List[Dict[str, str]]:  # 작업본에 있는 항목은 작업본 우선
+        if master is not None and key in master:
+            return master[key]
+        return _file_rows(folder, key)
     demand_rows = _rows(folder, "demand")
     if not demand_rows:
         raise InputError("demand.csv에 판매계획이 없습니다")
@@ -221,7 +230,7 @@ def load(folder: str | Path) -> PlanData:
     levers = _parse(_rows(folder, "levers"), FILES["levers"], lever)
 
     licenses = None
-    if (folder / FILES["site_licenses"]).exists():
+    if (master is not None and "site_licenses" in master) or (folder / FILES["site_licenses"]).exists():
         regions = {s.region for s in skus.values()}
 
         def lic(r: Dict[str, str]) -> License:

@@ -11,20 +11,22 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from . import checks, engine, loader, report, sensitivity, store, views
+from . import checks, dashboard, engine, loader, report, sensitivity, store, views, workspace
 from .model import PlanData
 
 STATIC = Path(__file__).resolve().parent / "web"
 PAGES = {"/": ("index.html", "text/html; charset=utf-8")}
 MAX_BODY = 64 * 1024
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+BLOCKING = {"sku_product", "dup_batch", "ledger"}  # 기본정보 변경을 막는 L1 오류 (계산 자체가 틀어짐)
 
 
 class App:
@@ -35,11 +37,15 @@ class App:
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()  # 저장·삭제가 겹치지 않게
         self._state: Optional[Tuple[PlanData, engine.Result, Dict[str, object]]] = None
+        self._cond = threading.Condition()  # 실시간 알림 (SSE)
+        self._events: List[Tuple[int, Dict[str, object]]] = []
+        self._seq = 0
+        self.stopping = False
 
     def state(self, reload: bool = False) -> Tuple[PlanData, engine.Result, Dict[str, object]]:
         with self._lock:
             if reload or self._state is None:
-                data = loader.load(self.folder)
+                data = loader.load(self.folder, workspace.rows(self.folder))  # 기본정보는 작업본 우선
                 base = engine.run_base(data)
                 self._state = (data, base, views.master_view(data, self.folder, base))
             return self._state
@@ -134,6 +140,161 @@ class App:
         self.state(reload=True)
         return {"saved": saved, "view": self.assumptions()}
 
+    # ---- 실시간 알림
+
+    def publish(self, payload: Dict[str, object]) -> None:
+        with self._cond:
+            self._seq += 1
+            self._events = (self._events + [(self._seq, payload)])[-50:]
+            self._cond.notify_all()
+
+    def wait_events(self, after: int, timeout: float) -> Optional[List[Tuple[int, Dict[str, object]]]]:
+        """after 이후의 알림. timeout 동안 없으면 None."""
+        with self._cond:
+            self._cond.wait_for(lambda: self._seq > after or self.stopping, timeout)
+            new = [e for e in self._events if e[0] > after]
+            return new or None
+
+    def stop(self) -> None:
+        with self._cond:
+            self.stopping = True
+            self._cond.notify_all()
+
+    # ---- 기본정보 관리 · 대시보드
+
+    def dashboard(self) -> Dict[str, object]:
+        data, base, _ = self.state()
+        return dashboard.view(data, base, checks.l1_check(data, base), self.folder, workspace.version(self.folder))
+
+    def master_data(self) -> Dict[str, object]:
+        work = workspace.rows(self.folder)
+        rows = {}
+        for name in workspace.ORDER:
+            if work is not None:
+                rows[name] = work.get(name, [])
+            else:
+                rows[name] = workspace.csv_rows(Path(self.folder), name) or []
+        licenses = (work is not None and "site_licenses" in work) or \
+            (work is None and workspace.csv_rows(Path(self.folder), "site_licenses") is not None)
+        return {
+            "spec": workspace.spec(),
+            "rows": rows,
+            "licenses_present": licenses,
+            "diff": workspace.diff(self.folder),
+            "log": [dashboard.entry(x) for x in workspace.log(self.folder, 30)],
+            "workspace": {"exists": work is not None, "version": workspace.version(self.folder)},
+            "roles": workspace.ROLES,
+        }
+
+    def _plan_refs(self, data: PlanData, changes: Sequence[workspace.Change]) -> None:
+        """계획(CSV)이 쓰고 있는 기본정보는 지우지 못하게 한다."""
+        for ch in changes:
+            if ch.op != "delete":
+                continue
+            k = ch.item
+            uses = []
+            if ch.entity == "products":
+                uses += [f"SKU {s.sku_id}" for s in data.skus.values() if s.product_id == k][:3]
+                n = sum(1 for b in data.ds_batches if b.product_id == k)
+                uses += [f"DS 계획 {n}배치"] if n else []
+            elif ch.entity == "skus":
+                n = sum(1 for b in data.dp_batches if b.sku_id == k)
+                uses += [f"DP 계획 {n}배치"] if n else []
+                uses += ["판매계획"] if any(data.demand.get(k, {}).values()) else []
+            elif ch.entity == "dp_sites":
+                n = sum(1 for b in data.dp_batches if b.site_id == k)
+                uses += [f"DP 계획 {n}배치"] if n else []
+                uses += [f"허가 {n}건" for n in [sum(1 for x in (data.licenses or []) if x.site_id == k)] if n]
+            elif ch.entity == "ds_lines":
+                n = sum(1 for b in data.ds_batches if b.line_id == k)
+                uses += [f"DS 계획 {n}배치"] if n else []
+            if uses:
+                label = workspace.ENTITIES[ch.entity].label
+                raise workspace.WorkspaceError(f"{label} {k}는 {', '.join(uses)}에서 쓰고 있어 삭제할 수 없습니다")
+
+    def _check(self):
+        """작업본 후보로 엔진을 돌려 보고, 새 오류가 생기면 막는다. 반환: 영향 요약."""
+        data0, base0, _ = self.state()
+        found0 = checks.l1_check(data0, base0)
+
+        def check(rows: Dict[str, List[Dict[str, str]]]) -> Dict[str, object]:
+            try:
+                data = loader.load(self.folder, rows)
+                base = engine.run_base(data)
+            except loader.InputError as e:
+                raise workspace.WorkspaceError(f"이 변경으로는 계획을 읽을 수 없습니다: {e}") from e
+            except (KeyError, ValueError) as e:
+                raise workspace.WorkspaceError(f"이 변경으로는 계획을 계산할 수 없습니다: {e!r}") from e
+            found = checks.l1_check(data, base)
+            old = {(f.code, f.message) for f in found0}
+            new = [f for f in found if (f.code, f.message) not in old]
+            gone = [f for f in found0 if (f.code, f.message) not in {(x.code, x.message) for x in found}]
+            # 구조 오류만 막는다. DS 음수 같은 부족은 다른 역할이 대응할 신호라서 저장하고 알린다
+            errors = [f for f in new if f.level == "error" and f.code in BLOCKING]
+            if errors:
+                raise workspace.WorkspaceError("이 변경으로 새 오류가 생겨 저장하지 않았습니다: " + " / ".join(f.message for f in errors[:3]))
+            kpi = []
+            for key, label, fmt, worse in report.KPIS[:6]:
+                a, b = base0.kpi[key], base.kpi[key]
+                if key == "first_unmet_month":
+                    continue
+                changed = abs(a - b) > 1e-9
+                kpi.append({"label": label.strip(), "now": fmt(a), "new": fmt(b), "changed": changed,
+                            "worse": changed and worse != 0 and (b - a) * worse > 0})
+            return {"kpi": kpi,
+                    "added": [{"level": f.level, "message": f.message} for f in new],
+                    "removed": [f.message for f in gone]}
+        return check
+
+    def master_change(self, body: Dict[str, object], dry_run: bool = False) -> Dict[str, object]:
+        role = str(body.get("role") or "")
+        changes = workspace.parse_changes(body.get("changes"))
+        self._plan_refs(self.state()[0], changes)
+        with self._write_lock:
+            done, impact = workspace.apply(self.folder, role, changes, str(body.get("reason") or ""),
+                                           check=self._check(), dry_run=dry_run)
+        affected = []
+        for ch in changes:
+            text, roles = workspace.affects(ch.entity, ch.field if ch.op == "set" else "")
+            if text and not any(a["text"] == text for a in affected):
+                affected.append({"text": text, "roles": [workspace.ROLES[r] for r in roles if r != role]})
+        out: Dict[str, object] = {"impact": impact, "affects": affected, "count": len(done)}
+        if dry_run:
+            return out
+        if done:
+            self.state(reload=True)
+            label = workspace.ROLES[role]
+            first = workspace.describe({**done[0], "action": "set" if done[0]["field"] else ("add" if done[0]["new"] else "delete")})
+            self.publish({"kind": "master", "role": role, "role_label": label,
+                          "text": first + (f" 외 {len(done) - 1}건" if len(done) > 1 else ""),
+                          "affects": sorted({r for a in affected for r in a["roles"]})})
+        out["view"] = self.master_data()
+        return out
+
+    def master_preview(self, body: Dict[str, object]) -> Dict[str, object]:
+        return self.master_change(body, dry_run=True)
+
+    def master_save(self, body: Dict[str, object]) -> Dict[str, object]:
+        return self.master_change(body)
+
+    def master_confirm(self, body: Dict[str, object]) -> Dict[str, object]:
+        role = str(body.get("role") or "")
+        with self._write_lock:
+            written = workspace.confirm(self.folder, role, str(body.get("reason") or ""))
+        self.state(reload=True)
+        self.publish({"kind": "confirm", "role": role, "role_label": workspace.ROLES[role],
+                      "text": f"작업본을 확정본에 반영 ({', '.join(written)})", "affects": []})
+        return {"written": written, "view": self.master_data()}
+
+    def master_reset(self, body: Dict[str, object]) -> Dict[str, object]:
+        role = str(body.get("role") or "")
+        with self._write_lock:
+            workspace.reset(self.folder, role, str(body.get("reason") or ""))
+        self.state(reload=True)
+        self.publish({"kind": "reset", "role": role, "role_label": workspace.ROLES[role],
+                      "text": "작업본을 확정본 값으로 되돌림", "affects": []})
+        return {"view": self.master_data()}
+
     def delete(self, body: Dict[str, object]) -> Dict[str, object]:
         sid = str(body.get("id") or "")
         with self._write_lock:
@@ -181,6 +342,12 @@ def make_handler(app: App) -> type:
                     self._json(HTTPStatus.OK, app.master(reload="reload=1" in url.query))
                 elif url.path == "/api/scenario/options":
                     self._json(HTTPStatus.OK, app.options())
+                elif url.path == "/api/dashboard":
+                    self._json(HTTPStatus.OK, app.dashboard())
+                elif url.path == "/api/masterdata":
+                    self._json(HTTPStatus.OK, app.master_data())
+                elif url.path == "/api/events":
+                    self._events()
                 elif url.path == "/api/assumptions":
                     self._json(HTTPStatus.OK, app.assumptions())
                 elif url.path == "/api/report":
@@ -201,6 +368,32 @@ def make_handler(app: App) -> type:
             except ValueError as e:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
 
+        def _events(self) -> None:
+            """Server-Sent Events: 기본정보가 바뀌면 열린 화면에 알린다. 15초마다 연결 확인."""
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            seen = app._seq
+            try:
+                self.wfile.write(b"retry: 3000\n\n")
+                self.wfile.flush()
+                while not app.stopping:
+                    evs = app.wait_events(seen, timeout=15)
+                    if app.stopping:
+                        break
+                    if not evs:
+                        self.wfile.write(b": ping\n\n")
+                    for seq, payload in evs or []:
+                        msg = json.dumps(payload, ensure_ascii=False)
+                        self.wfile.write(f"id: {seq}\nevent: change\ndata: {msg}\n\n".encode("utf-8"))
+                        seen = seq
+                    self.wfile.flush()
+            except OSError:  # 브라우저가 닫힘
+                pass
+            self.close_connection = True
+
         def do_POST(self) -> None:  # noqa: N802
             if not self._local():
                 return
@@ -208,7 +401,11 @@ def make_handler(app: App) -> type:
                       "/api/scenario/delete": app.delete,
                       "/api/scenario/compare": app.compare,
                       "/api/assumptions/preview": app.preview_assumptions,
-                      "/api/assumptions/save": app.save_assumptions}.get(urlparse(self.path).path)
+                      "/api/assumptions/save": app.save_assumptions,
+                      "/api/masterdata/preview": app.master_preview,
+                      "/api/masterdata/save": app.master_save,
+                      "/api/masterdata/confirm": app.master_confirm,
+                      "/api/masterdata/reset": app.master_reset}.get(urlparse(self.path).path)
             if action is None:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "없는 주소입니다"})
                 return
@@ -226,6 +423,8 @@ def make_handler(app: App) -> type:
                 self._json(HTTPStatus.OK, action(body))
             except store.Exists as e:
                 self._json(HTTPStatus.CONFLICT, {"error": str(e), "exists": True})
+            except sqlite3.Error as e:
+                self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"작업본(sop.db)을 쓰지 못했습니다: {e}"})
             except OSError as e:
                 self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
                            {"error": f"파일을 쓸 수 없습니다. Excel 등에서 열려 있으면 닫고 다시 시도하세요 ({e})"})
@@ -237,7 +436,18 @@ def make_handler(app: App) -> type:
     return Handler
 
 
-def make_server(folder: str, port: int = 8765) -> Tuple[ThreadingHTTPServer, App]:
+class Server(ThreadingHTTPServer):
+    block_on_close = False  # 실시간 알림 연결이 열려 있어도 바로 닫는다
+    app: App
+
+    def shutdown(self) -> None:
+        self.app.stop()
+        super().shutdown()
+
+
+def make_server(folder: str, port: int = 8765) -> Tuple[Server, App]:
     app = App(folder)
     app.master()  # 시작할 때 한 번 읽어서 입력 오류를 바로 알린다
-    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(app)), app
+    server = Server(("127.0.0.1", port), make_handler(app))
+    server.app = app
+    return server, app
