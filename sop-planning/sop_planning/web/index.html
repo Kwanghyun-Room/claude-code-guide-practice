@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S&amp;OP What-if Planner</title>
+<style>
+:root{--bg:#f5f7f7;--panel:#fff;--ink:#15201f;--sub:#5a6967;--line:#d9e0df;--acc:#0e6e6a;--accs:#dcefed;
+--bad:#b83227;--bads:#fbe4e0;--warn:#9a6400;--warns:#fdf1d8;--good:#2e7d4f;--goods:#e0f2e7;--mute:#eef1f1}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif}
+header{background:var(--panel);border-bottom:1px solid var(--line);padding:14px 28px;display:flex;align-items:center;gap:20px;flex-wrap:wrap;position:sticky;top:0;z-index:5}
+header h1{font-size:18px;margin:0}
+.folder{color:var(--sub);font-size:13px}
+.folder code{background:var(--mute);padding:1px 6px;border-radius:4px}
+.tabs{display:flex;gap:4px;margin-left:auto}
+.tabs button{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:5px 14px;font:inherit;color:var(--ink);cursor:pointer}
+.tabs button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.tabs button:disabled{color:#9aa6a4;cursor:default}
+.tabs small{font-size:11px;margin-left:4px}
+.btn{border:1px solid var(--acc);color:var(--acc);background:var(--panel);border-radius:6px;padding:5px 12px;font:inherit;cursor:pointer}
+.btn:hover{background:var(--accs)}
+main{max-width:1240px;margin:0 auto;padding:24px 28px 60px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px 20px;margin:0 0 18px}
+h2{font-size:16px;margin:0 0 4px}
+h3{font-size:13px;color:var(--sub);font-weight:500;margin:6px 0}
+.lead{margin:0 0 12px;color:var(--ink)}
+.lead b{color:var(--acc)}
+.lead .bad{color:var(--bad)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:0 0 18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.card .k{font-size:12px;color:var(--sub)}
+.card .v{font-size:20px;font-weight:600;margin-top:2px;white-space:nowrap}
+.card .s{font-size:12px;color:var(--sub)}
+.card.bad{border-color:#e9a59c;background:var(--bads)}.card.bad .v{color:var(--bad)}
+.card.warn{border-color:#e9c46a;background:var(--warns)}.card.warn .v{color:var(--warn)}
+.card.good .v{color:var(--good)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:6px 9px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+thead th{color:var(--sub);font-weight:500;font-size:12px}
+td.name{font-weight:600}
+td.name small{display:block;font-weight:400;color:var(--sub);font-size:11px}
+.heat td.c{text-align:center;min-width:54px;font-size:12px;border:2px solid var(--panel);border-radius:4px}
+.heat td.full{background:#dfe5e4;color:var(--sub)}
+.heat td.free{background:var(--accs);color:var(--acc);font-weight:600}
+.heat td.over{background:var(--bads);color:var(--bad);font-weight:600}
+.heat td.locked{background:repeating-linear-gradient(135deg,var(--mute) 0 5px,#e3e8e7 5px 10px);color:#8a9795}
+.heat td.beyond{background:var(--panel);color:#b3bcbb;border:2px dashed var(--mute)}
+.heat td.total{font-weight:600}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--sub);margin:10px 0 0}
+.legend i{display:inline-block;width:14px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+.lic td.c{text-align:center}
+.yes{color:var(--good);font-weight:600}
+.no{color:#b3bcbb}
+.conflict{background:var(--bads);color:var(--bad);font-weight:600}
+.zero{color:var(--bad);font-weight:600}
+.note{font-size:12px;color:var(--sub);margin:8px 0 0}
+.banner{background:var(--warns);border:1px solid #e9c46a;color:#5c3d00;border-radius:8px;padding:10px 14px;margin:0 0 12px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:18px}
+.tag{display:inline-block;font-size:11px;padding:0 7px;border-radius:999px;margin-right:6px;background:var(--accs);color:var(--acc)}
+.tag.error{background:var(--bads);color:var(--bad)}.tag.warn{background:var(--warns);color:var(--warn)}
+ul.find{margin:0;padding:0;list-style:none}ul.find li{padding:5px 0;border-bottom:1px dashed var(--line)}
+.ok{color:var(--good);font-weight:600}
+.err{background:var(--bads);border:1px solid #e9a59c;color:var(--bad);border-radius:8px;padding:14px 16px;white-space:pre-wrap}
+.placeholder{color:var(--sub);text-align:center;padding:60px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>S&amp;OP What-if Planner</h1>
+  <span class="folder">데이터 <code id="folder">…</code> · <span id="period"></span></span>
+  <button class="btn" id="reload" title="CSV를 Excel 등에서 고친 뒤 누르면 디스크에서 다시 읽습니다">다시 읽기</button>
+  <nav class="tabs">
+    <button class="on">기준정보·제약</button>
+    <button disabled>시나리오<small>다음 단계</small></button>
+    <button disabled>가정 관리<small>다음 단계</small></button>
+  </nav>
+</header>
+<main id="app"><p class="placeholder">불러오는 중…</p></main>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = v => String(v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+const fmt = n => Number(n).toLocaleString("ko-KR", {maximumFractionDigits: 2});
+const short = m => m.slice(2).replace("-", ".");  // 2027-04 → 27.04
+
+async function load(reload) {
+  $("#app").innerHTML = '<p class="placeholder">불러오는 중…</p>';
+  try {
+    const r = await fetch("/api/master" + (reload ? "?reload=1" : ""));
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    render(d);
+  } catch (e) {
+    $("#app").innerHTML = `<div class="err">입력 데이터를 읽지 못했습니다.\n${esc(e.message)}</div>`;
+  }
+}
+$("#reload").onclick = () => load(true);
+
+function render(d) {
+  $("#folder").textContent = d.folder;
+  $("#period").textContent = d.summary.period;
+  $("#app").innerHTML = [summary(d), dpCapacity(d), licenses(d), dsCapacity(d), masters(d), findings(d)].join("");
+}
+
+function summary(d) {
+  const s = d.summary;
+  const l1 = s.l1_errors ? ["bad", `오류 ${s.l1_errors}`] : s.l1_warnings ? ["warn", `경고 ${s.l1_warnings}`] : ["good", "통과"];
+  const card = (k, v, cls = "", sub = "") => `<div class="card ${cls}"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>`;
+  return `<div class="cards">
+    ${card("계획 기간", `${d.months.length}개월`, "", s.period)}
+    ${card("UDP SKU", s.skus)}
+    ${card("DP Site / DS 라인", `${s.sites} / ${s.lines}`)}
+    ${card("Base 계획 배치 (DP / DS)", `${s.dp_batches} / ${s.ds_batches}`)}
+    ${card("L1 검증", l1[1], l1[0])}
+    ${card("현업 미확인 가정", `${s.unconfirmed}건`, s.unconfirmed ? "warn" : "good")}
+  </div>`;
+}
+
+function heat(rows, months, keyName) {
+  const head = `<tr><th>${keyName}</th>${months.map(m => `<th>${esc(short(m))}</th>`).join("")}<th>추가 가능</th></tr>`;
+  const body = rows.map(r => {
+    const cells = r.cells.map((c, i) => {
+      let cls = c.state;
+      if (c.state === "open") cls = c.used > c.slots ? "over" : c.used < c.slots ? "free" : "full";
+      const tip = {locked: "Lock 구간: 바꿀 수 없음", beyond: "공급·승인이 계획 기간 밖",
+                   free: `빈 슬롯 ${c.slots - c.used}개`, full: "슬롯 모두 사용", over: "슬롯 초과"}[cls];
+      return `<td class="c ${cls}" title="${esc(months[i] + " · " + tip)}">${c.used}/${c.slots}</td>`;
+    }).join("");
+    return `<tr><td class="name">${esc(r.name)}<small>${esc(r.sub)}</small></td>${cells}<td class="total ${r.free_open ? "" : "zero"}">${r.free_open}</td></tr>`;
+  }).join("");
+  return `<div class="scroll"><table class="heat"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+}
+
+const legend = `<div class="legend">
+  <span><i style="background:var(--accs)"></i>빈 슬롯 있음 (추가 배정 가능)</span>
+  <span><i style="background:#dfe5e4"></i>모두 사용</span>
+  <span><i style="background:repeating-linear-gradient(135deg,var(--mute) 0 3px,#e3e8e7 3px 6px)"></i>Lock 구간</span>
+  <span><i style="border:2px dashed var(--mute)"></i>결과가 기간 밖</span>
+  <span><i style="background:var(--bads)"></i>슬롯 초과</span></div>`;
+
+function dpCapacity(d) {
+  const open = d.sites.filter(s => s.free_open > 0);
+  const fullNames = d.sites.filter(s => s.free_open === 0).map(s => s.site_id);
+  let lead;
+  if (!open.length) lead = `<span class="bad">모든 Site의 Lock 밖 슬롯이 찼습니다.</span> 판매계획이 늘면 추가 생산할 곳이 없습니다.`;
+  else lead = `판매계획이 늘 때 추가로 쓸 수 있는 슬롯은 ${open.map(s => `<b>${esc(s.site_id)} ${s.free_open}개</b>`).join(", ")}입니다.`
+    + (fullNames.length ? ` ${esc(fullNames.join("·"))}는 Lock 밖 슬롯이 모두 찼습니다.` : "");
+  const rows = d.sites.map(s => ({...s, name: s.site_id,
+    sub: `${s.type} · 월 ${s.slots}배치 · LT ${s.dp_lt}개월 · Lock ${s.lock_months}개월`}));
+  return `<section><h2>DP 생산능력 (생산월 기준, Base 계획 배치 / 월 슬롯)</h2><p class="lead">${lead}</p>
+    ${heat(rows, d.months, "Site")}${legend}
+    <p class="note">추가 가능 = Lock 밖이면서 공급이 계획 기간 안에 들어오는 달의 빈 슬롯 합계. 우선순위(priority) 순으로 위에서부터 배정합니다.</p></section>`;
+}
+
+function dsCapacity(d) {
+  const rows = d.lines.map(x => ({...x, name: x.line_id, sub: `월 ${x.slots}배치 · 생산 ${x.prod_lt} + QA ${x.qa_lt}개월`}));
+  const free = d.lines.reduce((a, x) => a + x.free_open, 0);
+  return `<section><h2>DS 라인 능력 (착수월 기준, Base 계획 배치 / 월 슬롯)</h2>
+    <p class="lead">DS가 모자랄 때 회복 착수에 쓸 수 있는 빈 슬롯은 <b>${free}개</b>입니다. 착수 후 승인까지 리드타임이 걸리므로, 부족한 달보다 그만큼 앞선 슬롯만 쓸모가 있습니다.</p>
+    ${heat(rows, d.months, "라인")}</section>`;
+}
+
+function licenses(d) {
+  const sites = d.sites.map(s => s.site_id);
+  const blocked = d.skus.filter(k => k.addable_slots === 0).map(k => k.sku_id);
+  let conflicts = 0;
+  const body = d.skus.map(k => {
+    const cells = sites.map(sid => {
+      const ok = k.licensed_sites.includes(sid), n = k.base_batches[sid];
+      if (!ok && n) { conflicts++; return `<td class="c conflict" title="허가가 없는데 Base 계획에 ${n}배치">✕ ${n}</td>`; }
+      return `<td class="c ${ok ? "yes" : "no"}" title="${ok ? "허가 있음" : "허가 없음"}${n ? ` · Base ${n}배치` : ""}">${ok ? "✓" : "–"}${n ? ` <small>${n}</small>` : ""}</td>`;
+    }).join("");
+    return `<tr><td class="name">${esc(k.sku_id)}<small>${esc(k.product_id)} · ${esc(k.region)} · 등급 ${esc(k.grade)}</small></td>${cells}<td class="${k.addable_slots ? "" : "zero"}">${k.addable_slots}</td></tr>`;
+  }).join("");
+  const banner = d.licenses_file ? "" :
+    `<div class="banner">site_licenses.csv가 없어서 모든 Site가 모든 권역 허가를 가진 것으로 계산합니다 (가정 A12). 실제 허가 목록을 받으면 이 표가 바뀝니다.</div>`;
+  const lead = blocked.length
+    ? `<span class="bad">${esc(blocked.join(", "))}</span>는 허가가 있는 Site의 빈 슬롯이 없어서, 판매계획이 늘어도 추가 생산할 수 없습니다.`
+    : `모든 SKU가 허가 Site에 추가 생산할 빈 슬롯을 갖고 있습니다.`;
+  return `<section><h2>허가 (Site × UDP SKU)</h2>${banner}<p class="lead">${lead}</p>
+    <div class="scroll"><table class="lic"><thead><tr><th>SKU</th>${sites.map(s => `<th style="text-align:center">${esc(s)}</th>`).join("")}<th>추가 가능 슬롯</th></tr></thead><tbody>${body}</tbody></table></div>
+    <p class="note">✓ 허가 있음 · – 허가 없음 · 작은 숫자 = Base 계획 배치 수${conflicts ? " · <span class='zero'>✕ = 허가 없는 Site에 Base 배치가 있음 (현업 확인 필요)</span>" : ""}. 추가 가능 슬롯은 허가 Site의 빈 슬롯 합계이고, 같은 Site를 쓰는 SKU끼리 나눠 씁니다.</p></section>`;
+}
+
+function masters(d) {
+  const t = (head, rows) => `<div class="scroll"><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${
+    rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const prod = t(["제품", "DP 배치 (unit)", "DP 1배치 DS (kg)", "DS 배치 (kg)", "SKU 안전재고 (개월)", "DS 안전재고 (개월)", "DS 기초재고 (kg)"],
+    d.products.map(p => [p.product_id, fmt(p.dp_batch_units), fmt(p.ds_kg_per_dp_batch), fmt(p.ds_batch_kg), fmt(p.dp_ss_months), fmt(p.ds_ss_months), fmt(p.ds_stock)]));
+  const site = t(["Site", "유형", "월 슬롯", "우선순위", "DP LT (개월)", "DS 투입 (생산월−)", "Lock (개월)"],
+    d.sites.map(s => [s.site_id, s.type, s.slots, s.priority, s.dp_lt, s.ds_transfer_lt, s.lock_months]));
+  return `<section><h2>기준값</h2><p class="lead">계산에 쓰는 기준정보입니다. 이 화면에서는 바꾸지 않습니다. 원본 CSV를 고친 뒤 <b>다시 읽기</b>를 누르세요.</p>
+    <h3>제품</h3>${prod}<h3 style="margin-top:16px">DP Site</h3>${site}</section>`;
+}
+
+function findings(d) {
+  const body = d.findings.length
+    ? `<ul class="find">${d.findings.map(f => `<li><span class="tag ${esc(f.level)}">${f.level === "error" ? "오류" : "경고"}</span>${esc(f.message)}</li>`).join("")}</ul>`
+    : `<p class="ok">오류·경고 없음</p>`;
+  return `<section><h2>L1 검증 (입력·수불 무결성)</h2>${body}</section>`;
+}
+
+load(false);
+</script>
+</body>
+</html>

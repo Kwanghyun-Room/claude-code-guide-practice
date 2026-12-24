@@ -19,10 +19,23 @@ python3 -m sop_planning validate --data data/sample --expected data/sample/expec
 python3 -m sop_planning run      --data data/sample --out out       # KPI 비교표 + 이벤트 + 결과 CSV
 python3 -m sop_planning report   --data data/sample --out out/report.html   # HTML 비교 보고서
 python3 -m sop_planning assumptions --data data/sample          # 가정 목록과 현업 확인 상태 (--init: 기본 파일 만들기)
+python3 -m sop_planning serve    --data data/sample                 # 로컬 웹 화면 (기준정보·제약)
 python3 -m unittest discover -s tests                                # 테스트
 ```
 
 `run`과 `report`는 `--scenario S2 S3`처럼 시나리오를 골라 돌릴 수 있다. 생략하면 `scenarios.csv`의 시나리오를 전부 돌린다.
+
+## 웹 화면 (`serve`)
+
+`serve`는 이 PC에서만 열리는 웹 화면을 띄운다(`http://127.0.0.1:8765/`, `--port`로 변경, `--no-browser`면 브라우저를 열지 않음). 외부 라이브러리와 인터넷 연결 없이 동작하고, 계산은 CLI와 같은 엔진을 쓴다.
+
+지금은 **기준정보·제약** 화면만 있다. 읽기 전용이며, CSV를 고친 뒤 **다시 읽기**를 누르면 반영된다.
+
+- DP 생산능력: Site × 월의 Base 계획 배치 / 월 슬롯. Lock 구간, 공급이 기간 밖인 달, 판매계획이 늘 때 추가로 쓸 수 있는 빈 슬롯을 표시한다
+- 허가: Site × UDP SKU 허가와 Base 배치 수, SKU별 추가 가능 슬롯(허가 Site의 빈 슬롯 합계). 허가 없는 Site에 Base 배치가 있으면 빨갛게 표시한다
+- DS 라인 능력, 제품·Site 기준값, L1 검증 결과
+
+기준정보를 화면에서 고치지 않는 이유: 원본은 현업 파일이고, 여기서 고치면 Base가 현업 계획과 달라져 L2 검증이 깨진다. 슬롯 증설이나 허가 추가처럼 바꿔 보고 싶은 기준정보는 다음 단계의 시나리오 조건으로 다룬다.
 
 ## 입력 (CSV 폴더 하나)
 
@@ -98,6 +111,8 @@ S2에서는 4월에 미승인을 알아도, DS 리드타임이 3개월이라 5~6
 
 ## 아직 없는 것
 
+- 웹 화면의 시나리오 편집·비교, 가정 관리 탭 (다음 단계)
+- 기준정보 변경 시나리오(슬롯 증설, 허가 추가·지연)
 - 계획 생성형(A안, L3 검증). Base DP·DS 계획을 엔진이 직접 짜는 기능
 - 취소된 DP 배치를 다른 달이나 다른 Site로 다시 배정하는 기능
 - CMO별 Binding·Semi-binding 구분, 약정 물량, 용역비 손익

@@ -118,6 +118,30 @@ def cmd_validate(a: argparse.Namespace) -> int:
     return 1 if diffs else 0
 
 
+def cmd_serve(a: argparse.Namespace) -> int:
+    from . import web
+
+    try:
+        server, _ = web.make_server(a.data, a.port)
+    except loader.InputError as e:
+        sys.exit(f"입력 오류: {e}")
+    except OSError as e:
+        sys.exit(f"포트 {a.port}를 열 수 없습니다 ({e}). --port로 다른 번호를 주세요.")
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"웹 화면 → {url}  (이 PC에서만 열림, 끄려면 Ctrl+C)")
+    if not a.no_browser:
+        import webbrowser
+
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n종료")
+    finally:
+        server.server_close()
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="sop_planning", description="S&OP What-if Planner (계획 입력형)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -148,6 +172,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     v.add_argument("--expected", required=True, help="현업 Excel 월말 재고 CSV")
     v.add_argument("--tol", type=float, help="기말 재고 허용 오차 (생략하면 assumptions.csv의 A14)")
     v.set_defaults(fn=cmd_validate)
+
+    w = sub.add_parser("serve", help="로컬 웹 화면 (기준정보·제약)")
+    w.add_argument("--data", required=True)
+    w.add_argument("--port", type=int, default=8765)
+    w.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않는다")
+    w.set_defaults(fn=cmd_serve)
 
     a = p.parse_args(argv)
     return int(a.fn(a))
